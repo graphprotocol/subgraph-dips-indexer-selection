@@ -30,7 +30,7 @@ spec:
         - name: github-registry-secret
       containers:
         - name: iisa
-          image: ghcr.io/graphprotocol/subgraph-dips-indexer-selection:v2.16.2 # x-release-please-version
+          image: ghcr.io/graphprotocol/subgraph-dips-indexer-selection:v2.17.0 # x-release-please-version
           ports:
             - name: http
               containerPort: 8080
@@ -75,6 +75,10 @@ spec:
                   name: iisa-sync-check-gateway
                   key: IISA_SYNC_CHECK_GATEWAY_API_KEY
                   optional: true
+            # Optional: where to copy the scores and freshness files, and restore a lost one
+            # from at startup. Unset, nothing is copied. See "Backups" in k8s/README.md.
+            # - name: IISA_BACKUP_URL
+            #   value: gs://<bucket>/<environment>
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
