@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.17.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.17.0...v2.17.1) (2026-11-30)
+
+
+### Changed
+
+* **deps:** bump complexipy from 8.3.0 to 9.0.0 ([#489](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/489)) ([f28ebbc](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/f28ebbcbada8125d05e3db90e02a588fd99d64fa))
+* **k8s:** update cronjob image to sha-bfef546 ([#495](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/495)) ([91ba526](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/91ba5264515a9c979aa21e259734ded306e95050))
+
 ## [2.17.0](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.16.2...v2.17.0) (2026-11-27)
 
 
