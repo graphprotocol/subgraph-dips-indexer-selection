@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.18.0](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.17.1...v2.18.0) (2026-12-01)
+
+
+### Added
+
+* **health:** say whether the cache file backups are working ([#500](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/500)) ([69aa529](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/69aa529345d95f7f276a13af768e05a3f71c277d))
+
+
+### Fixed
+
+* **backup:** give up sooner on addresses that don't answer ([#498](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/498)) ([713bbf6](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/713bbf6bb35254804cfd13f75b0815e1ace9faf5))
+* **backup:** never upload scores the service could not use ([#497](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/497)) ([51d913d](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/51d913d853fbd7e3c59fc07e845d66244805af7b))
+* **backup:** protect a freshness copy that can't be restored ([#499](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/499)) ([9bd532d](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/9bd532dc14826ded4c96c839d641b116472d7e80))
+
+
+### Changed
+
+* **deps:** bump the actions group with 5 updates ([#502](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/502)) ([57550f6](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/57550f60ceb770f75c2f270efda9826c3690ca60))
+* **k8s:** update cronjob image to sha-57550f6 ([#504](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/504)) ([84afd27](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/84afd27c43eb46b2242df510ac5603e5ca3c59de))
+
 ## [2.17.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.17.0...v2.17.1) (2026-11-30)
 
 
