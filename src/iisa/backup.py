@@ -163,16 +163,16 @@ class Backup:
         # The digest of what each file held when last copied or restored, so an unchanged file
         # isn't copied again.
         self._copied: dict[str, str] = {}
-        # Files whose copy couldn't be read at startup. Copying them would replace that copy,
-        # maybe the only full history, with what the service started again from.
+        # Files not restored at startup from a copy that may exist. Copying them would replace that
+        # copy, maybe the only full history, with what the service started again from.
         self._held: set[str] = set()
         self._lock = threading.Lock()
 
     def restore(self, path: str, copy: str, hold: bool = False) -> bool:
         """Write the bucket's copy called ``copy`` over the file at ``path``. True when it did;
-        False when there is no copy, or the bucket stayed unreachable for the restore wait. With
-        ``hold``, a file whose copy couldn't be read isn't copied until restart, as it builds on
-        itself.
+        False when there is no copy, the bucket stayed unreachable for the restore wait, or the
+        file couldn't be written. With ``hold``, a file whose copy couldn't be read or written here
+        isn't copied until restart, as it builds on itself.
         """
         name = self.location.object_name(copy)
         try:
@@ -195,6 +195,8 @@ class Backup:
             _write_atomically(path, data)
         except OSError as e:
             logger.error("Could not write the restored %s: %s", path, e)
+            if hold:
+                self.hold(path)
             return False
         with self._lock:
             self._copied[path] = _digest(data)
@@ -205,7 +207,7 @@ class Backup:
 
     def hold(self, path: str) -> None:
         """Stop copying the file at ``path`` until the service restarts, so the copy in the
-        bucket, which it couldn't read or use, isn't replaced by what it started again from."""
+        bucket, which it couldn't restore or use, isn't replaced by what it started again from."""
         with self._lock:
             self._held.add(path)
         logger.error(
@@ -222,7 +224,7 @@ class Backup:
         with self._lock:
             if path in self._held:
                 logger.warning(
-                    "Not copying %s: its copy in the bucket couldn't be read at startup", path
+                    "Not copying %s: it could not be restored from its copy at startup", path
                 )
                 return
             try:

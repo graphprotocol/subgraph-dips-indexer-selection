@@ -290,6 +290,25 @@ class TestRestore:
 
         assert bucket.puts == [] and bucket.objects["testnet/freshness.json"] == b"weeks of history"
 
+    def test_a_held_file_is_not_copied_after_a_restore_it_could_not_write(
+        self, tmp_path, monkeypatch
+    ):
+        path = tmp_path / "freshness.json"
+        bucket = FakeBucket({"testnet/freshness.json": b"weeks of history"})
+        kept = _backup(bucket)
+
+        def full_disk(*_args: object) -> None:
+            raise OSError("No space left on device")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(backup, "_write_atomically", full_disk)
+            assert not kept.restore(str(path), path.name, hold=True)
+        path.write_bytes(b"started again")
+
+        kept.copy_if_changed(str(path), path.name)
+
+        assert bucket.puts == [] and bucket.objects["testnet/freshness.json"] == b"weeks of history"
+
     def test_a_file_not_held_is_copied_after_a_failed_restore(self, tmp_path):
         path = tmp_path / "indexer_scores.json"
         bucket = FakeBucket()
