@@ -404,11 +404,12 @@ class SelectionResponse(BaseModel):
 
 
 class BackupHealth(BaseModel):
-    """How the bucket's copy of a cache file stands (see CopyState in backup.py), and when this
-    process last copied it, null when it has not."""
+    """How the bucket's copy of a cache file stands (see CopyState in backup.py), when this process
+    last copied it, and when it last looked whether to. Each time is null until then."""
 
     state: CopyState
     copied_at: Optional[str] = None
+    checked_at: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
@@ -920,6 +921,7 @@ class IISAState:
             name: BackupHealth(
                 state=status.state,
                 copied_at=status.copied_at.isoformat() if status.copied_at else None,
+                checked_at=status.checked_at.isoformat() if status.checked_at else None,
             )
             for name, status in statuses.items()
         }
@@ -1319,6 +1321,8 @@ def _recover_cache_files() -> None:
     elif _state.restore_from_bucket(scores_path, SCORES_COPY) and _state.refresh_data():
         logger.info("Recovered scores from the bucket on startup")
     else:
+        if _state.backup is not None and scores_path is not None:
+            _state.backup.reject_restored(scores_path)
         logger.warning(
             "Could not load cached scores on startup; refusing selections with a 503 "
             "until the first POST /scores arrives."

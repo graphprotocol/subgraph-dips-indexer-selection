@@ -87,10 +87,11 @@ CopyState = Literal["pending", "current", "failing", "held"]
 
 @dataclass(frozen=True)
 class CopyStatus:
-    """How a file's copy stands, and when this service last copied it, if it has."""
+    """How a file's copy stands, when this process last copied it, and when it last looked."""
 
     state: CopyState = "pending"
     copied_at: Optional[datetime] = None
+    checked_at: Optional[datetime] = None
 
 
 class Bucket(Protocol):
@@ -191,8 +192,19 @@ class Backup:
         """
         return self._statuses.get(path, CopyStatus())
 
-    def _mark(self, path: str, state: CopyState, copied_at: Optional[datetime] = None) -> None:
-        self._statuses[path] = CopyStatus(state, copied_at or self.status(path).copied_at)
+    def _mark(self, path: str, state: CopyState, copied: bool = False) -> None:
+        now = datetime.now(timezone.utc)
+        self._statuses[path] = CopyStatus(
+            state, now if copied else self.status(path).copied_at, now
+        )
+
+    def _mark_missing(self, path: str) -> None:
+        if path in self._copied:
+            logger.error("%s is gone, so it is no longer copied to %s", path, self.location)
+            self._mark(path, "failing")
+            return
+        logger.debug("No %s to copy to the bucket yet", path)
+        self._mark(path, self.status(path).state)
 
     def restore(self, path: str, copy: str, hold: bool = False) -> bool:
         """Write the bucket's copy called ``copy`` over the file at ``path``. True when it did;
@@ -204,6 +216,7 @@ class Backup:
         try:
             data = self._get_retrying(name)
         except BackupError as e:
+            self._mark(path, "failing")
             logger.error(
                 "Could not restore %s from gs://%s/%s (%s); starting without it",
                 path,
@@ -220,6 +233,7 @@ class Backup:
         try:
             _write_atomically(path, data)
         except OSError as e:
+            self._mark(path, "failing")
             logger.error("Could not write the restored %s: %s", path, e)
             return False
         with self._lock:
@@ -229,6 +243,13 @@ class Backup:
             "Restored %s from gs://%s/%s (%d bytes)", path, self.location.bucket, name, len(data)
         )
         return True
+
+    def reject_restored(self, path: str) -> None:
+        """Note that the service could not load the file it restored at ``path``, if it did, so it
+        is looked at again before it counts as copied."""
+        with self._lock:
+            if self._copied.pop(path, None) is not None:
+                self._mark(path, "failing")
 
     def hold(self, path: str) -> None:
         """Stop copying the file at ``path`` until the service restarts, so the copy in the
@@ -252,6 +273,7 @@ class Backup:
         """
         with self._lock:
             if path in self._held:
+                self._mark(path, "held")
                 logger.warning(
                     "Not copying %s: its copy in the bucket couldn't be read at startup", path
                 )
@@ -259,7 +281,7 @@ class Backup:
             try:
                 data = Path(path).read_bytes()
             except FileNotFoundError:
-                logger.debug("No %s to copy to the bucket yet", path)
+                self._mark_missing(path)
                 return
             except OSError as e:
                 logger.error("Could not read %s to copy it to the bucket: %s", path, e)
@@ -282,8 +304,11 @@ class Backup:
                 )
                 self._mark(path, "failing")
                 return
+            except Exception:
+                self._mark(path, "failing")
+                raise
             self._copied[path] = digest
-            self._mark(path, "current", datetime.now(timezone.utc))
+            self._mark(path, "current", copied=True)
         logger.info(
             "Copied %s to gs://%s/%s (%d bytes)", path, self.location.bucket, name, len(data)
         )

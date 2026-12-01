@@ -35,7 +35,7 @@ class FakeBucket:
 
     def __init__(self, objects: Optional[dict[str, bytes]] = None) -> None:
         self.objects = dict(objects or {})
-        self.failures: list[BackupError] = []
+        self.failures: list[Exception] = []
         self.gets: list[str] = []
         self.puts: list[str] = []
 
@@ -400,6 +400,10 @@ def _freshness_file() -> bytes:
     return json.dumps(saved[-1]).encode()
 
 
+def _copies(client: TestClient) -> Any:
+    return client.get("/health").json()["backups"]
+
+
 SELECTION = {"deployment_id": "QmBackup", "chain_id": CHAIN, "num_candidates": 1}
 
 
@@ -547,45 +551,77 @@ class TestService:
         (tmp_path / "indexer_scores.json").write_bytes(_scores_file())
 
         with TestClient(app) as client:
-            assert _wait_for(lambda: len(service.puts) == 1), service.puts
-            assert _wait_for(lambda: client.get("/health").json()["backups"]["scores"]["copied_at"])
-            backups = client.get("/health").json()["backups"]
-            assert backups["scores"]["state"] == "current"
-            assert backups["freshness"] == {"state": "pending", "copied_at": None}
+            assert _wait_for(lambda: _copies(client)["freshness"]["checked_at"])
+            before = _copies(client)
+            assert before["scores"]["state"] == "current" and before["scores"]["copied_at"]
+            assert before["freshness"]["state"] == "pending"
+            assert before["freshness"]["copied_at"] is None
 
             service.failures = [REFUSED]
-            pushed = json.loads(_scores_file())
-            assert client.post("/scores", json=pushed).status_code == 200
-            failing = client.get("/health").json()
+            assert client.post("/scores", json=json.loads(_scores_file())).status_code == 200
+            failing, status = _copies(client)["scores"], client.get("/health").json()["status"]
             endpoints._state.copy_to_bucket()
-            recovered = client.get("/health").json()["backups"]["scores"]
+            recovered = _copies(client)["scores"]
 
-        assert failing["status"] == "healthy"
-        assert failing["backups"]["scores"] == {**backups["scores"], "state": "failing"}
-        assert recovered["state"] == "current"
-        assert recovered["copied_at"] > backups["scores"]["copied_at"]
+        assert (failing["state"], status) == ("failing", "healthy")
+        assert failing["copied_at"] == before["scores"]["copied_at"] < failing["checked_at"]
+        assert recovered["state"] == "current" and recovered["copied_at"] > failing["copied_at"]
 
-    def test_health_says_a_file_is_held(self, service, tmp_path):
+    def test_health_says_a_copy_could_not_be_restored(self, service, tmp_path):
         service.failures = [REFUSED, REFUSED]
 
         with TestClient(app) as client:
-            held = client.get("/health").json()["backups"]["freshness"]
             (tmp_path / "freshness.json").write_bytes(_freshness_file())
             endpoints._state.copy_to_bucket()
-            still_held = client.get("/health").json()["backups"]["freshness"]
+            copies = _copies(client)
 
-        assert held == still_held == {"state": "held", "copied_at": None}
+        assert (copies["scores"]["state"], copies["freshness"]["state"]) == ("failing", "held")
+        assert copies["scores"]["copied_at"] is copies["freshness"]["copied_at"] is None
+
+    def test_health_says_a_restored_copy_could_not_be_loaded(self, service):
+        service.objects = {"testnet/indexer_scores.json": b"{}"}
+
+        with TestClient(app) as client:
+            endpoints._state.copy_to_bucket()
+            assert _copies(client)["scores"]["state"] == "failing"
+            assert client.post("/scores", json=json.loads(_scores_file())).status_code == 200
+            assert _copies(client)["scores"]["state"] == "current"
+
+    def test_health_says_a_copied_file_is_gone(self, service, tmp_path):
+        (tmp_path / "freshness.json").write_bytes(_freshness_file())
+
+        with TestClient(app) as client:
+            assert _wait_for(lambda: _copies(client)["freshness"]["state"] == "current")
+            (tmp_path / "freshness.json").unlink()
+            endpoints._state.copy_to_bucket()
+            assert _copies(client)["freshness"]["state"] == "failing"
+
+    def test_health_says_a_copy_broke_in_an_unforeseen_way(self, service, tmp_path):
+        with TestClient(app) as client:
+            assert _wait_for(lambda: _copies(client)["freshness"]["checked_at"])
+            (tmp_path / "freshness.json").write_bytes(_freshness_file())
+            service.failures = [ValueError("a newline in the token")]
+            with pytest.raises(ValueError, match="newline"):
+                endpoints._state.copy_to_bucket()
+            assert _copies(client)["freshness"]["state"] == "failing"
 
     def test_health_answers_while_a_copy_is_stuck(self, service, tmp_path):
         (tmp_path / "indexer_scores.json").write_bytes(_scores_file())
-        released = threading.Event()
-        service.put = lambda _name, _data: released.wait(10)
+        entered, released = threading.Event(), threading.Event()
 
+        def stuck(_name: str, _data: bytes) -> None:
+            entered.set()
+            released.wait(10)
+
+        service.put = stuck
         with TestClient(app) as client:
-            started = time.monotonic()
-            state = client.get("/health").json()["backups"]["scores"]["state"]
-            took = time.monotonic() - started
-            released.set()
+            try:
+                assert entered.wait(5)
+                started = time.monotonic()
+                state = _copies(client)["scores"]["state"]
+                took = time.monotonic() - started
+            finally:
+                released.set()
 
         assert state == "pending" and took < 5
 
