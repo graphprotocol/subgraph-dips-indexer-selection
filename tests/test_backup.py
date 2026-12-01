@@ -497,8 +497,15 @@ class TestService:
 
     @pytest.mark.parametrize(
         "on_disk",
-        [_scores_file()[:200], b"[]", b"{}", b'[{"url": "https://a.example/"}]', b"\xff\xfe"],
-        ids=["cut short", "no rows", "no list", "no indexer", "not text"],
+        [
+            _scores_file()[:200],
+            b"[]",
+            b"{}",
+            b'[{"url": "https://a.example/"}]',
+            b"\xff\xfe",
+            b"\xef\xbb\xbf" + _scores_file(),
+        ],
+        ids=["cut short", "no rows", "no list", "no indexer", "not text", "byte order mark"],
     )
     def test_scores_that_cannot_be_loaded_never_replace_the_copy(self, service, tmp_path, on_disk):
         (tmp_path / "indexer_scores.json").write_bytes(on_disk)
@@ -513,6 +520,16 @@ class TestService:
 
         with TestClient(app) as client:
             assert client.post("/select-indexers", json=SELECTION).status_code == 200
+
+    def test_scores_a_push_would_be_refused_with_never_replace_the_copy(self, service, tmp_path):
+        (tmp_path / "indexer_scores.json").write_bytes(json.dumps([{"indexer": INDEXER}]).encode())
+        good = _scores_file()
+        service.objects = {"testnet/indexer_scores.json": good}
+
+        with TestClient(app):
+            endpoints._state.copy_to_bucket()
+
+        assert service.objects["testnet/indexer_scores.json"] == good
 
     def test_a_push_copies_the_scores_even_after_a_failed_restore(self, service, tmp_path):
         service.failures = [REFUSED]

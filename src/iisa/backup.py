@@ -3,8 +3,9 @@
 The scores and freshness files live on 1 disk. Lost scores come back with the next daily push,
 but selections are refused until then, and the freshness history exists nowhere else. With
 IISA_BACKUP_URL set, such as ``gs://iisa-backups/testnet-v2``, the service copies each file to
-the bucket when it changes, and at startup restores a file that is missing or unreadable from
-its copy, so neither waits on the next push nor starts again from nothing.
+the bucket when it changes, the scores only while they are ones it could use, and at startup
+restores a file that is missing or unreadable from its copy, so neither waits on the next push nor
+starts again from nothing.
 """
 
 import contextlib
@@ -321,7 +322,9 @@ def _passes(check: Callable[[bytes], object], path: str, data: bytes) -> bool:
     try:
         check(data)
     except Exception as e:
-        logger.error("Not copying %s, which the service could not load: %r", path, e)
+        logger.error(
+            "Not copying %s, which holds nothing the service can use: %s", path, e, exc_info=True
+        )
         return False
     return True
 

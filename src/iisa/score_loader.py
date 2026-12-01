@@ -235,11 +235,11 @@ class DataManager:
         return True
 
     def check_scores_file(self, data: bytes) -> None:
-        """Raise unless ``data``, a scores file's content, is one load_scores would load."""
-        scores_df = pd.DataFrame(json.loads(data))
-        if scores_df.empty:
-            raise ValueError("no scores in the file")
-        self._transform_scores_to_perf_history(scores_df)
+        """Raise unless ``data``, a scores file's content, holds scores a push would be accepted
+        with. Decoded first, as reading the file is: json.loads takes bytes in encodings that the
+        read at startup refuses.
+        """
+        self.transform_scores_df(pd.DataFrame(json.loads(data.decode())))
 
     def transform_scores_df(self, scores_df: pd.DataFrame) -> pd.DataFrame:
         """Pure column-mapping transform, returned without touching state. The push path
