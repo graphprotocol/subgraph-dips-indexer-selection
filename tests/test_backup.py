@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import time
 import urllib.error
 from collections.abc import Iterator
@@ -266,6 +267,30 @@ class TestRestore:
         assert sum(clock.sleeps) == backup.RESTORE_WAIT_SECONDS
         assert max(clock.sleeps) == backup.MAX_PAUSE_SECONDS
         assert "Could not restore" in caplog.records[-1].getMessage()
+
+    def test_gives_up_on_a_request_that_outlasts_the_wait(self, tmp_path, caplog, monkeypatch):
+        monkeypatch.setattr(backup, "LAST_TRY_SECONDS", 0.05)
+        released = threading.Event()
+
+        class StuckBucket(FakeBucket):
+            def get(self, name: str) -> Optional[bytes]:
+                released.wait(10)
+                return super().get(name)
+
+        stuck = StuckBucket({"testnet/freshness.json": b"late"})
+        kept = Backup(BackupLocation.parse("gs://iisa-test/testnet"), stuck, restore_wait=0.1)
+        path = tmp_path / "freshness.json"
+        started = time.monotonic()
+        with caplog.at_level(logging.ERROR, logger="iisa.backup"):
+            restored = kept.restore(str(path), path.name, hold=True)
+        took = time.monotonic() - started
+        released.set()
+
+        assert not restored and took < 5
+        assert "no answer within" in caplog.records[0].getMessage()
+        path.write_bytes(b"started again")
+        kept.copy_if_changed(str(path), path.name)
+        assert stuck.puts == []
 
     def test_gives_up_at_once_on_a_refusal(self, tmp_path):
         bucket = FakeBucket({"testnet/freshness.json": b"saved"})

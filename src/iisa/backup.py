@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from concurrent import futures
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Protocol, Self
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 COPY_INTERVAL_SECONDS = 3600
 # How long startup keeps trying a bucket it can't reach before it starts without the copy.
 RESTORE_WAIT_SECONDS = 60.0
+# The least time a request is given, so the last one, made as the restore wait ends, can succeed.
+LAST_TRY_SECONDS = 5.0
 REQUEST_TIMEOUT_SECONDS = 30.0
 MAX_PAUSE_SECONDS = 10.0
 TOKEN_URL = (
@@ -258,7 +261,7 @@ class Backup:
         pause = 1.0
         while True:
             try:
-                return self._bucket.get(name)
+                return self._get_within(name, max(deadline - self._clock(), LAST_TRY_SECONDS))
             except BackupError as e:
                 left = deadline - self._clock()
                 if not e.retryable or left <= 0:
@@ -269,6 +272,25 @@ class Backup:
                 )
                 self._sleep(wait)
                 pause = min(pause * 2, MAX_PAUSE_SECONDS)
+
+    def _get_within(self, name: str, seconds: float) -> Optional[bytes]:
+        """The object ``name``, or a BackupError once ``seconds`` pass without an answer. The
+        request's own timeout is not enough: it starts again at each of the host's addresses.
+        """
+        answer: futures.Future[Optional[bytes]] = futures.Future()
+
+        def ask() -> None:
+            try:
+                answer.set_result(self._bucket.get(name))
+            except BaseException as e:
+                answer.set_exception(e)
+
+        # A daemon, so that a request still waiting never holds up shutdown.
+        threading.Thread(target=ask, name="backup-restore", daemon=True).start()
+        futures.wait([answer], timeout=seconds)
+        if not answer.done():
+            raise BackupError(f"no answer within {seconds:.0f}s", retryable=True)
+        return answer.result()
 
 
 def backup_from(url: Optional[str]) -> Optional[Backup]:
