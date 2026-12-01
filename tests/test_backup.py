@@ -328,6 +328,20 @@ class TestCopy:
         assert bucket.puts == ["testnet/freshness.json"] * 2
         assert bucket.objects["testnet/freshness.json"] == b"second"
 
+    def test_a_file_that_fails_its_check_is_not_copied(self, tmp_path, caplog):
+        path = tmp_path / "indexer_scores.json"
+        path.write_bytes(b"half a fi")
+        bucket = FakeBucket({"testnet/indexer_scores.json": b"good"})
+        kept = _backup(bucket)
+
+        with caplog.at_level(logging.ERROR, logger="iisa.backup"):
+            kept.copy_if_changed(str(path), path.name, json.loads)
+        assert bucket.puts == [] and "Not copying" in caplog.records[0].getMessage()
+
+        path.write_bytes(b"[1]")
+        kept.copy_if_changed(str(path), path.name, json.loads)
+        assert bucket.objects["testnet/indexer_scores.json"] == b"[1]"
+
     def test_a_missing_file_is_not_copied(self, tmp_path):
         bucket = FakeBucket()
 
@@ -479,6 +493,42 @@ class TestService:
 
         assert service.objects["testnet/indexer_scores.json"] == _read(tmp_path, "a/state.json")
         assert service.objects["testnet/freshness.json"] == _read(tmp_path, "b/state.json")
+
+    @pytest.mark.parametrize(
+        "on_disk",
+        [
+            _scores_file()[:200],
+            b"[]",
+            b"{}",
+            b'[{"url": "https://a.example/"}]',
+            b"\xff\xfe",
+            b"\xef\xbb\xbf" + _scores_file(),
+        ],
+        ids=["cut short", "no rows", "no list", "no indexer", "not text", "byte order mark"],
+    )
+    def test_scores_that_cannot_be_loaded_never_replace_the_copy(self, service, tmp_path, on_disk):
+        (tmp_path / "indexer_scores.json").write_bytes(on_disk)
+        service.objects = {"testnet/indexer_scores.json": _scores_file()}
+        good = service.objects["testnet/indexer_scores.json"]
+        service.failures = [REFUSED]
+
+        with TestClient(app) as client:
+            assert client.post("/select-indexers", json=SELECTION).status_code == 503
+            endpoints._state.copy_to_bucket()
+        assert service.objects["testnet/indexer_scores.json"] == good
+
+        with TestClient(app) as client:
+            assert client.post("/select-indexers", json=SELECTION).status_code == 200
+
+    def test_scores_a_push_would_be_refused_with_never_replace_the_copy(self, service, tmp_path):
+        (tmp_path / "indexer_scores.json").write_bytes(json.dumps([{"indexer": INDEXER}]).encode())
+        good = _scores_file()
+        service.objects = {"testnet/indexer_scores.json": good}
+
+        with TestClient(app):
+            endpoints._state.copy_to_bucket()
+
+        assert service.objects["testnet/indexer_scores.json"] == good
 
     def test_a_push_copies_the_scores_even_after_a_failed_restore(self, service, tmp_path):
         service.failures = [REFUSED]
