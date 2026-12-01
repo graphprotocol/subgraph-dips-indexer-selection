@@ -33,6 +33,9 @@ COPY_INTERVAL_SECONDS = 3600
 # How long startup keeps trying a bucket it can't reach before it starts without the copy.
 RESTORE_WAIT_SECONDS = 60.0
 REQUEST_TIMEOUT_SECONDS = 30.0
+# How long each of the bucket host's addresses has to take a connection. Short, because they are
+# tried in turn, and startup has to get through them all well before Kubernetes gives up on it.
+CONNECT_TIMEOUT_SECONDS = 5.0
 MAX_PAUSE_SECONDS = 10.0
 TOKEN_URL = (
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
@@ -100,12 +103,33 @@ class Bucket(Protocol):
     def get(self, name: str) -> Optional[bytes]: ...
 
 
+class _QuickConnection(http.client.HTTPSConnection):
+    """A connection that has CONNECT_TIMEOUT_SECONDS to open at each address, and then the
+    request's own timeout."""
+
+    def connect(self) -> None:
+        timeout, self.timeout = self.timeout, CONNECT_TIMEOUT_SECONDS
+        try:
+            super().connect()
+        finally:
+            self.timeout = timeout
+        self.sock.settimeout(timeout)
+
+
+class _QuickConnectHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_QuickConnection, req)
+
+
+_open_url = urllib.request.build_opener(_QuickConnectHandler).open
+
+
 class GcsBucket:
     """The objects in 1 bucket, through Cloud Storage's JSON API, signed in as the pod's Google
     service account with a token from the GKE metadata server.
     """
 
-    def __init__(self, bucket: str, open_url: Callable[..., Any] = urllib.request.urlopen) -> None:
+    def __init__(self, bucket: str, open_url: Callable[..., Any] = _open_url) -> None:
         self._bucket = quote(bucket, safe="")
         self._open = open_url
         self._token: Optional[tuple[str, float]] = None
