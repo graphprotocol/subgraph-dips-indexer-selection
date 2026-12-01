@@ -99,6 +99,10 @@ def _http_error(code: int) -> urllib.error.HTTPError:
     return urllib.error.HTTPError("https://storage.googleapis.com", code, "no", None, None)  # type: ignore[arg-type]
 
 
+def _full_disk(*_args: object) -> None:
+    raise OSError("No space left on device")
+
+
 def _backup(bucket: FakeBucket, clock: Optional[Clock] = None) -> Backup:
     clock = clock or Clock()
     location = BackupLocation.parse("gs://iisa-test/testnet")
@@ -290,24 +294,24 @@ class TestRestore:
 
         assert bucket.puts == [] and bucket.objects["testnet/freshness.json"] == b"weeks of history"
 
-    def test_a_held_file_is_not_copied_after_a_restore_it_could_not_write(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        ("hold", "copied"), [(True, b"in the bucket"), (False, b"saved since")]
+    )
+    def test_only_a_held_file_is_kept_back_after_a_restore_it_could_not_write(
+        self, tmp_path, monkeypatch, hold, copied
     ):
         path = tmp_path / "freshness.json"
-        bucket = FakeBucket({"testnet/freshness.json": b"weeks of history"})
+        bucket = FakeBucket({"testnet/freshness.json": b"in the bucket"})
         kept = _backup(bucket)
 
-        def full_disk(*_args: object) -> None:
-            raise OSError("No space left on device")
-
         with monkeypatch.context() as patched:
-            patched.setattr(backup, "_write_atomically", full_disk)
-            assert not kept.restore(str(path), path.name, hold=True)
-        path.write_bytes(b"started again")
+            patched.setattr(backup, "_write_atomically", _full_disk)
+            assert not kept.restore(str(path), path.name, hold=hold)
+        path.write_bytes(b"saved since")
 
         kept.copy_if_changed(str(path), path.name)
 
-        assert bucket.puts == [] and bucket.objects["testnet/freshness.json"] == b"weeks of history"
+        assert bucket.objects["testnet/freshness.json"] == copied
 
     def test_a_file_not_held_is_copied_after_a_failed_restore(self, tmp_path):
         path = tmp_path / "indexer_scores.json"
@@ -483,6 +487,20 @@ class TestService:
         assert service.objects["testnet/freshness.json"] == b"{ newer layout, in the bucket"
         kept = sorted(p.read_bytes() for p in tmp_path.glob("freshness.json.unreadable-*"))
         assert kept == [b"{ newer layout, in the bucket", b"{ newer layout, on the disk"]
+
+    def test_a_freshness_copy_that_could_not_be_written_to_disk_is_kept(
+        self, service, tmp_path, monkeypatch
+    ):
+        history = _freshness_file()
+        service.objects = {"testnet/freshness.json": history}
+
+        with monkeypatch.context() as patched:
+            patched.setattr(backup, "_write_atomically", _full_disk)
+            with TestClient(app):
+                (tmp_path / "freshness.json").write_bytes(b"started again")
+                endpoints._state.copy_to_bucket()
+
+        assert service.objects["testnet/freshness.json"] == history
 
     def test_each_file_has_its_own_copy_whatever_it_is_called(self, service, tmp_path, monkeypatch):
         (tmp_path / "a").mkdir()

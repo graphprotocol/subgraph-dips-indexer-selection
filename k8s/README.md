@@ -111,7 +111,8 @@ that is missing from the volume or can't be read is restored from its copy befor
 takes requests. If the bucket can't be reached, startup keeps trying each file for about a
 minute, so a few minutes in all at worst, and then starts without the copy, and stops copying
 the freshness file until the next restart, so the copy it couldn't read isn't replaced by the
-history it started again from. It does the same when the restored freshness file can't be written.
+history it started again from. Copying the freshness file also stops until the next restart
+when its copy was read but couldn't be written to the volume, which isn't tried again.
 
 The service signs in to the bucket as the pod, through Workload Identity Federation for GKE, so
 the pod's Kubernetes service account needs Storage Object User (`roles/storage.objectUser`) on
