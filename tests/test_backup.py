@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import time
 import urllib.error
 from collections.abc import Iterator
@@ -524,6 +525,59 @@ class TestService:
         assert service.objects["testnet/indexer_scores.json"] == _read(
             tmp_path, "indexer_scores.json"
         )
+
+    def test_health_says_how_each_copy_stands(self, service, tmp_path):
+        (tmp_path / "indexer_scores.json").write_bytes(_scores_file())
+
+        with TestClient(app) as client:
+            assert _wait_for(lambda: len(service.puts) == 1), service.puts
+            assert _wait_for(lambda: client.get("/health").json()["backups"]["scores"]["copied_at"])
+            backups = client.get("/health").json()["backups"]
+            assert backups["scores"]["state"] == "current"
+            assert backups["freshness"] == {"state": "pending", "copied_at": None}
+
+            service.failures = [REFUSED]
+            pushed = json.loads(_scores_file())
+            assert client.post("/scores", json=pushed).status_code == 200
+            failing = client.get("/health").json()
+            endpoints._state.copy_to_bucket()
+            recovered = client.get("/health").json()["backups"]["scores"]
+
+        assert failing["status"] == "healthy"
+        assert failing["backups"]["scores"] == {**backups["scores"], "state": "failing"}
+        assert recovered["state"] == "current"
+        assert recovered["copied_at"] > backups["scores"]["copied_at"]
+
+    def test_health_says_a_file_is_held(self, service, tmp_path):
+        service.failures = [REFUSED, REFUSED]
+
+        with TestClient(app) as client:
+            held = client.get("/health").json()["backups"]["freshness"]
+            (tmp_path / "freshness.json").write_bytes(_freshness_file())
+            endpoints._state.copy_to_bucket()
+            still_held = client.get("/health").json()["backups"]["freshness"]
+
+        assert held == still_held == {"state": "held", "copied_at": None}
+
+    def test_health_answers_while_a_copy_is_stuck(self, service, tmp_path):
+        (tmp_path / "indexer_scores.json").write_bytes(_scores_file())
+        released = threading.Event()
+        service.put = lambda _name, _data: released.wait(10)
+
+        with TestClient(app) as client:
+            started = time.monotonic()
+            state = client.get("/health").json()["backups"]["scores"]["state"]
+            took = time.monotonic() - started
+            released.set()
+
+        assert state == "pending" and took < 5
+
+    def test_health_has_no_backups_when_they_are_off(self, service, monkeypatch):
+        monkeypatch.delenv("IISA_BACKUP_URL")
+        endpoints.get_settings.cache_clear()
+
+        with TestClient(app) as client:
+            assert client.get("/health").json()["backups"] is None
 
     def test_a_push_succeeds_when_the_bucket_cannot_be_written(self, service, caplog):
         with TestClient(app) as client:

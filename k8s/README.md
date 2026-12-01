@@ -123,6 +123,10 @@ a bad file copied over a good one can still be got back. The pause in copying th
 file lasts only until the next restart, when the history the service started again from
 replaces the copy; from then the older versions are the only way back to it.
 
+`/health` says how each copy stands under `backups`: `current`, `pending` before the first copy,
+`failing` when the last copy failed or the file can't be loaded, or `held` while copying is paused.
+It still answers 200 and `healthy`, so watch this field to learn that copies have stopped.
+
 ## Prerequisites
 
 These secrets are created out of band and are never committed:

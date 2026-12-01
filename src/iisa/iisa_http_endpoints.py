@@ -75,6 +75,7 @@ from .backup import (
     SCORES_COPY,
     Backup,
     BackupLocation,
+    CopyState,
     backup_from,
 )
 from .freshness import (
@@ -402,6 +403,14 @@ class SelectionResponse(BaseModel):
     indexers: list[SelectedIndexer]
 
 
+class BackupHealth(BaseModel):
+    """How the bucket's copy of a cache file stands (see CopyState in backup.py), and when this
+    process last copied it, null when it has not."""
+
+    state: CopyState
+    copied_at: Optional[str] = None
+
+
 class HealthResponse(BaseModel):
     """
     Response for the /health endpoint.
@@ -417,6 +426,9 @@ class HealthResponse(BaseModel):
     # which usually means the daily score push has stopped arriving.
     computed_at: Optional[str] = None
     scores_age_hours: Optional[float] = None
+    # The scores and freshness files' copies in the bucket; null when backups are off. A copy that
+    # fails leaves status alone, since the service still answers from its own disk.
+    backups: Optional[dict[str, BackupHealth]] = None
 
 
 class ScoreRequest(BaseModel):
@@ -893,6 +905,23 @@ class IISAState:
             if path is not None:
                 check = self.data_manager.check_scores_file
                 self.backup.copy_if_changed(path, SCORES_COPY, check)
+
+    def backup_health(self) -> Optional[dict[str, BackupHealth]]:
+        """How each cache file's copy in the bucket stands; None when backups are off."""
+        if self.backup is None or self.data_manager is None or self.settings is None:
+            return None
+        paths = {
+            "scores": self.data_manager.scores_file_path,
+            "freshness": self.settings.freshness_file_path,
+        }
+        statuses = {name: self.backup.status(path) for name, path in paths.items() if path}
+        return {
+            name: BackupHealth(
+                state=status.state,
+                copied_at=status.copied_at.isoformat() if status.copied_at else None,
+            )
+            for name, status in statuses.items()
+        }
 
     def refresh_data(self) -> bool:
         """Load pre-computed indexer scores from the cache file on disk.
@@ -1568,6 +1597,7 @@ async def health_check() -> HealthResponse:
         sync_status_loaded=_state.sync_status is not None and _state.sync_status.total_indexers > 0,
         computed_at=computed_at_iso,
         scores_age_hours=round(age_hours, 1) if age_hours is not None else None,
+        backups=_state.backup_health(),
     )
 
 

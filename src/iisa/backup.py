@@ -21,8 +21,9 @@ import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Protocol, Self
+from typing import Any, Literal, Optional, Protocol, Self
 from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,20 @@ class BackupLocation:
 
     def __str__(self) -> str:
         return f"gs://{self.bucket}/{self.prefix}"
+
+
+# How a file's copy in the bucket stands. pending: not copied or restored yet. current: the copy
+# holds what the file last held when looked at. failing: the last copy failed, or the service
+# could not load the file. held: not copied until a restart, to keep a copy it could not restore.
+CopyState = Literal["pending", "current", "failing", "held"]
+
+
+@dataclass(frozen=True)
+class CopyStatus:
+    """How a file's copy stands, and when this service last copied it, if it has."""
+
+    state: CopyState = "pending"
+    copied_at: Optional[datetime] = None
 
 
 class Bucket(Protocol):
@@ -167,6 +182,16 @@ class Backup:
         # maybe the only full history, with what the service started again from.
         self._held: set[str] = set()
         self._lock = threading.Lock()
+        self._statuses: dict[str, CopyStatus] = {}
+
+    def status(self, path: str) -> CopyStatus:
+        """How the copy of the file at ``path`` stands. Takes no lock, since a copy keeps it for as
+        long as the bucket takes to answer and a health check can't wait that long.
+        """
+        return self._statuses.get(path, CopyStatus())
+
+    def _mark(self, path: str, state: CopyState, copied_at: Optional[datetime] = None) -> None:
+        self._statuses[path] = CopyStatus(state, copied_at or self.status(path).copied_at)
 
     def restore(self, path: str, copy: str, hold: bool = False) -> bool:
         """Write the bucket's copy called ``copy`` over the file at ``path``. True when it did;
@@ -198,6 +223,7 @@ class Backup:
             return False
         with self._lock:
             self._copied[path] = _digest(data)
+            self._mark(path, "current")
         logger.info(
             "Restored %s from gs://%s/%s (%d bytes)", path, self.location.bucket, name, len(data)
         )
@@ -208,6 +234,7 @@ class Backup:
         bucket, which it couldn't read or use, isn't replaced by what it started again from."""
         with self._lock:
             self._held.add(path)
+            self._mark(path, "held")
         logger.error(
             "Not copying %s to %s until the service restarts, so the copy there is kept; the "
             "bucket's older versions keep it after that",
@@ -235,12 +262,15 @@ class Backup:
                 return
             except OSError as e:
                 logger.error("Could not read %s to copy it to the bucket: %s", path, e)
+                self._mark(path, "failing")
                 return
             digest = _digest(data)
             if self._copied.get(path) == digest:
                 logger.debug("%s is unchanged since its last copy", path)
+                self._mark(path, "current")
                 return
             if check is not None and not _passes(check, path, data):
+                self._mark(path, "failing")
                 return
             name = self.location.object_name(copy)
             try:
@@ -249,8 +279,10 @@ class Backup:
                 logger.error(
                     "Could not copy %s to gs://%s/%s: %s", path, self.location.bucket, name, e
                 )
+                self._mark(path, "failing")
                 return
             self._copied[path] = digest
+            self._mark(path, "current", datetime.now(timezone.utc))
         logger.info(
             "Copied %s to gs://%s/%s (%d bytes)", path, self.location.bucket, name, len(data)
         )
