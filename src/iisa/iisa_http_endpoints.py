@@ -891,7 +891,8 @@ class IISAState:
         if self.backup is not None and self.data_manager is not None:
             path = self.data_manager.scores_file_path
             if path is not None:
-                self.backup.copy_if_changed(path, SCORES_COPY)
+                check = self.data_manager.check_scores_file
+                self.backup.copy_if_changed(path, SCORES_COPY, check)
 
     def refresh_data(self) -> bool:
         """Load pre-computed indexer scores from the cache file on disk.

@@ -106,7 +106,8 @@ the new one could not make its first push.
 The scores and freshness files sit on 1 disk. If it is lost, selections are refused until the
 score job's next daily push, and the freshness history, up to 28 days of it, is gone. Setting
 `IISA_BACKUP_URL` to `gs://<bucket>/<path>` copies both files to that bucket: the scores after
-each push and the freshness file every hour, each only when it changed. At startup, a file
+each push and the freshness file every hour, each only when it changed, and the scores only
+when they hold something the service could load. At startup, a file
 that is missing from the volume or can't be read is restored from its copy before the service
 takes requests. If the bucket can't be reached, startup keeps trying each file for about a
 minute, so a few minutes in all at worst, and then starts without the copy, and stops copying

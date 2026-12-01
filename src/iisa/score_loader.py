@@ -234,6 +234,13 @@ class DataManager:
         logger.info(f"Loaded scores for {len(transformed)} indexers")
         return True
 
+    def check_scores_file(self, data: bytes) -> None:
+        """Raise unless ``data``, a scores file's content, is one load_scores would load."""
+        scores_df = pd.DataFrame(json.loads(data))
+        if scores_df.empty:
+            raise ValueError("no scores in the file")
+        self._transform_scores_to_perf_history(scores_df)
+
     def transform_scores_df(self, scores_df: pd.DataFrame) -> pd.DataFrame:
         """Pure column-mapping transform, returned without touching state. The push path
         dry-runs this first, so a payload with no rows (ValueError), missing required columns

@@ -215,9 +215,12 @@ class Backup:
             self.location,
         )
 
-    def copy_if_changed(self, path: str, copy: str) -> None:
+    def copy_if_changed(
+        self, path: str, copy: str, check: Optional[Callable[[bytes], object]] = None
+    ) -> None:
         """Copy the file at ``path`` to the bucket as ``copy`` unless it holds what was last
-        copied or restored. A failure is logged and the next call tries again.
+        copied or restored, or ``check`` raises on what it holds, so a file the service can't use
+        never replaces a copy it can. A failure is logged and the next call tries again.
         """
         with self._lock:
             if path in self._held:
@@ -236,6 +239,8 @@ class Backup:
             digest = _digest(data)
             if self._copied.get(path) == digest:
                 logger.debug("%s is unchanged since its last copy", path)
+                return
+            if check is not None and not _passes(check, path, data):
                 return
             name = self.location.object_name(copy)
             try:
@@ -277,6 +282,16 @@ def backup_from(url: Optional[str]) -> Optional[Backup]:
         return None
     location = BackupLocation.parse(url)
     return Backup(location, GcsBucket(location.bucket))
+
+
+def _passes(check: Callable[[bytes], object], path: str, data: bytes) -> bool:
+    """Whether ``check`` accepts ``data``, the file at ``path``, logging why when it doesn't."""
+    try:
+        check(data)
+    except Exception as e:
+        logger.error("Not copying %s, which the service could not load: %r", path, e)
+        return False
+    return True
 
 
 def _digest(data: bytes) -> str:
