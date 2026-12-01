@@ -881,13 +881,14 @@ class IISAState:
         return backup is not None and path is not None and backup.restore(path, copy, hold)
 
     def copy_to_bucket(self) -> None:
-        """Copy the scores and freshness files to the bucket, each only if it changed."""
+        """Copy the scores and freshness files to the bucket, each only if it changed, and the
+        scores only if the service could use them."""
         self.copy_scores_to_bucket()
         if self.backup is not None and self.settings is not None:
             self.backup.copy_if_changed(self.settings.freshness_file_path, FRESHNESS_COPY)
 
     def copy_scores_to_bucket(self) -> None:
-        """Copy the scores file to the bucket if it changed."""
+        """Copy the scores file to the bucket if it changed and the service could use it."""
         if self.backup is not None and self.data_manager is not None:
             path = self.data_manager.scores_file_path
             if path is not None:
