@@ -4,6 +4,8 @@ import http.client
 import json
 import logging
 import os
+import socket
+import ssl
 import stat
 import threading
 import time
@@ -213,6 +215,63 @@ class TestGcsBucket:
         assert raised.value.retryable
 
 
+class TestConnecting:
+    @staticmethod
+    def _resolve_to(monkeypatch: pytest.MonkeyPatch, *addresses: tuple[str, int]) -> None:
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address) for address in addresses]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: found)
+
+    def test_each_address_gets_a_short_time_to_connect(self, monkeypatch):
+        self._resolve_to(monkeypatch, *((f"192.0.2.{i}", 443) for i in range(9)))
+        timeouts: list[Optional[float]] = []
+
+        def drop(sock: socket.socket, _address: Any) -> None:
+            timeouts.append(sock.gettimeout())
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr(socket.socket, "connect", drop)
+        bucket = GcsBucket("iisa-test")
+        bucket._token = ("tok", time.monotonic() + 3600)
+
+        with pytest.raises(BackupError) as caught:
+            bucket.get("testnet/freshness.json")
+
+        assert timeouts == [backup.CONNECT_TIMEOUT_SECONDS] * 9
+        assert caught.value.retryable
+
+    def test_a_slow_answer_has_the_whole_request_timeout(self, monkeypatch):
+        """An answer slower than the time to connect still arrives, past 2 dead addresses."""
+        monkeypatch.setattr(backup, "CONNECT_TIMEOUT_SECONDS", 0.1)
+        real_connect = socket.socket.connect
+        server = socket.create_server(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+
+        def connect(sock: socket.socket, address: Any) -> None:
+            if address[0].startswith("192.0.2."):
+                time.sleep(sock.gettimeout() or 0)
+                raise TimeoutError("timed out")
+            real_connect(sock, address)
+
+        def answer() -> None:
+            taken, _ = server.accept()
+            with taken:
+                taken.recv(65536)
+                time.sleep(0.5)
+                taken.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nsaved")
+
+        self._resolve_to(monkeypatch, ("192.0.2.1", port), ("192.0.2.2", port), ("127.0.0.1", port))
+        monkeypatch.setattr(socket.socket, "connect", connect)
+        monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda _context, sock, **_kwargs: sock)
+        bucket = GcsBucket("iisa-test")
+        bucket._token = ("tok", time.monotonic() + 3600)
+        answering = threading.Thread(target=answer, daemon=True)
+        answering.start()
+
+        with server:
+            assert bucket.get("testnet/freshness.json") == b"saved"
+        answering.join(5)
+
+
 class TestRestore:
     def test_writes_the_copy_in_place(self, tmp_path):
         path = tmp_path / "freshness.json"
@@ -267,30 +326,6 @@ class TestRestore:
         assert sum(clock.sleeps) == backup.RESTORE_WAIT_SECONDS
         assert max(clock.sleeps) == backup.MAX_PAUSE_SECONDS
         assert "Could not restore" in caplog.records[-1].getMessage()
-
-    def test_gives_up_on_a_request_that_outlasts_the_wait(self, tmp_path, caplog, monkeypatch):
-        monkeypatch.setattr(backup, "LAST_TRY_SECONDS", 0.05)
-        released = threading.Event()
-
-        class StuckBucket(FakeBucket):
-            def get(self, name: str) -> Optional[bytes]:
-                released.wait(10)
-                return super().get(name)
-
-        stuck = StuckBucket({"testnet/freshness.json": b"late"})
-        kept = Backup(BackupLocation.parse("gs://iisa-test/testnet"), stuck, restore_wait=0.1)
-        path = tmp_path / "freshness.json"
-        started = time.monotonic()
-        with caplog.at_level(logging.ERROR, logger="iisa.backup"):
-            restored = kept.restore(str(path), path.name, hold=True)
-        took = time.monotonic() - started
-        released.set()
-
-        assert not restored and took < 5
-        assert "no answer within" in caplog.records[0].getMessage()
-        path.write_bytes(b"started again")
-        kept.copy_if_changed(str(path), path.name)
-        assert stuck.puts == []
 
     def test_gives_up_at_once_on_a_refusal(self, tmp_path):
         bucket = FakeBucket({"testnet/freshness.json": b"saved"})

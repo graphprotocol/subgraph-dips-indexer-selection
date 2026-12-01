@@ -20,7 +20,6 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from concurrent import futures
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Protocol, Self
@@ -31,9 +30,10 @@ logger = logging.getLogger(__name__)
 COPY_INTERVAL_SECONDS = 3600
 # How long startup keeps trying a bucket it can't reach before it starts without the copy.
 RESTORE_WAIT_SECONDS = 60.0
-# The least time a request is given, so the last one, made as the restore wait ends, can succeed.
-LAST_TRY_SECONDS = 5.0
 REQUEST_TIMEOUT_SECONDS = 30.0
+# How long each of the bucket host's addresses has to take a connection. Short, because they are
+# tried in turn, and startup has to get through them all well before Kubernetes gives up on it.
+CONNECT_TIMEOUT_SECONDS = 5.0
 MAX_PAUSE_SECONDS = 10.0
 TOKEN_URL = (
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
@@ -86,12 +86,33 @@ class Bucket(Protocol):
     def get(self, name: str) -> Optional[bytes]: ...
 
 
+class _QuickConnection(http.client.HTTPSConnection):
+    """A connection that has CONNECT_TIMEOUT_SECONDS to open at each address, and then the
+    request's own timeout."""
+
+    def connect(self) -> None:
+        timeout, self.timeout = self.timeout, CONNECT_TIMEOUT_SECONDS
+        try:
+            super().connect()
+        finally:
+            self.timeout = timeout
+        self.sock.settimeout(timeout)
+
+
+class _QuickConnectHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_QuickConnection, req)
+
+
+_open_url = urllib.request.build_opener(_QuickConnectHandler).open
+
+
 class GcsBucket:
     """The objects in 1 bucket, through Cloud Storage's JSON API, signed in as the pod's Google
     service account with a token from the GKE metadata server.
     """
 
-    def __init__(self, bucket: str, open_url: Callable[..., Any] = urllib.request.urlopen) -> None:
+    def __init__(self, bucket: str, open_url: Callable[..., Any] = _open_url) -> None:
         self._bucket = quote(bucket, safe="")
         self._open = open_url
         self._token: Optional[tuple[str, float]] = None
@@ -261,7 +282,7 @@ class Backup:
         pause = 1.0
         while True:
             try:
-                return self._get_within(name, max(deadline - self._clock(), LAST_TRY_SECONDS))
+                return self._bucket.get(name)
             except BackupError as e:
                 left = deadline - self._clock()
                 if not e.retryable or left <= 0:
@@ -272,25 +293,6 @@ class Backup:
                 )
                 self._sleep(wait)
                 pause = min(pause * 2, MAX_PAUSE_SECONDS)
-
-    def _get_within(self, name: str, seconds: float) -> Optional[bytes]:
-        """The object ``name``, or a BackupError once ``seconds`` pass without an answer. The
-        request's own timeout is not enough: it starts again at each of the host's addresses.
-        """
-        answer: futures.Future[Optional[bytes]] = futures.Future()
-
-        def ask() -> None:
-            try:
-                answer.set_result(self._bucket.get(name))
-            except BaseException as e:
-                answer.set_exception(e)
-
-        # A daemon, so that a request still waiting never holds up shutdown.
-        threading.Thread(target=ask, name="backup-restore", daemon=True).start()
-        futures.wait([answer], timeout=seconds)
-        if not answer.done():
-            raise BackupError(f"no answer within {seconds:.0f}s", retryable=True)
-        return answer.result()
 
 
 def backup_from(url: Optional[str]) -> Optional[Backup]:
