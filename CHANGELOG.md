@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.0...v2.18.1) (2026-12-02)
+
+
+### Documentation
+
+* **k8s:** say a startup restore can outlast its probe ([#505](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/505)) ([f9fe5a8](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/f9fe5a8b32b3ba63c22de8a9535bc5a95238303a))
+
 ## [2.18.0](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.17.1...v2.18.0) (2026-12-01)
 
 
