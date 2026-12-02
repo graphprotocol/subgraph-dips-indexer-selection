@@ -109,11 +109,11 @@ score job's next daily push, and the freshness history, up to 28 days of it, is 
 each push and the freshness file every hour, each only when it changed, and the scores only
 when they hold something the service could load. At startup, a file
 that is missing from the volume or can't be read is restored from its copy before the service
-takes requests. If the bucket can't be reached, startup keeps trying each file for about a
-minute and then starts without the copy, and stops copying the freshness file until the next
-restart, so the copy it couldn't read isn't replaced by the history it started again from. In a
-test with 9 bucket addresses dropping traffic and both files missing, that took about 3 and a half
-minutes in all. A very slow download, or a slow sign-in followed by those addresses and a slow
+takes requests. If the bucket can't be reached, startup stops starting new tries on a file after
+about a minute, lets the one under way finish, and then starts without the copy. It also stops
+copying the freshness file until the next restart, so the copy it couldn't read isn't replaced
+by the history it started again from. In a test with 9 bucket addresses dropping traffic and both
+files missing, that took a little over 3 minutes in all. A very slow download, or a slow sign-in followed by those addresses and a slow
 answer, can take longer than the startup probe allows, and Kubernetes then restarts the container.
 Copying the freshness file also stops until the next restart when its copy was read but couldn't
 be written to the volume, which isn't tried again.
