@@ -113,8 +113,8 @@ takes requests. If the bucket can't be reached, startup stops starting new tries
 about a minute, lets the one under way finish, and then starts without the copy. It also stops
 copying the freshness file until the next restart, so the copy it couldn't read isn't replaced
 by the history it started again from. In a test with 9 bucket addresses dropping traffic and both
-files missing, that took a little over 3 minutes in all. A very slow download, or a slow sign-in followed by those addresses and a slow
-answer, can take longer than the startup probe allows, and Kubernetes then restarts the container.
+files missing, that took a little over 3 minutes in all. A download that keeps arriving slowly has no overall time limit, though, so it
+can take longer than the startup probe allows, and Kubernetes then restarts the container.
 Copying the freshness file also stops until the next restart when its copy was read but couldn't
 be written to the volume, which isn't tried again.
 
