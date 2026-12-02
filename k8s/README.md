@@ -83,7 +83,7 @@ grow past about 3 hours, raise both limits, keeping the run's limit twice the at
 The service reads its cache file on startup, which is quick, but the probes leave
 generous headroom:
 
-- Startup probe: 30s initial delay, up to 5 minutes total
+- Startup probe: 30s initial delay, then up to 30 failed checks 10s apart, so about 320s in all
 - Readiness probe: 90s initial delay
 - Liveness probe: 120s initial delay
 
