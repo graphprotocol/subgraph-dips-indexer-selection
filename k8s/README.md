@@ -83,7 +83,7 @@ grow past about 3 hours, raise both limits, keeping the run's limit twice the at
 The service reads its cache file on startup, which is quick, but the probes leave
 generous headroom:
 
-- Startup probe: 30s initial delay, up to 5 minutes total
+- Startup probe: 30s initial delay, then up to 30 failed checks 10s apart, so about 320s in all
 - Readiness probe: 90s initial delay
 - Liveness probe: 120s initial delay
 
@@ -109,11 +109,16 @@ score job's next daily push, and the freshness history, up to 28 days of it, is 
 each push and the freshness file every hour, each only when it changed, and the scores only
 when they hold something the service could load. At startup, a file
 that is missing from the volume or can't be read is restored from its copy before the service
-takes requests. If the bucket can't be reached, startup keeps trying each file for about a
-minute, so a few minutes in all at worst, and then starts without the copy, and stops copying
-the freshness file until the next restart, so the copy it couldn't read isn't replaced by the
-history it started again from. Copying the freshness file also stops until the next restart
-when its copy was read but couldn't be written to the volume, which isn't tried again.
+takes requests. If the bucket can't be reached, startup stops starting new tries on a file after
+about a minute, lets the one under way finish, and then starts without the copy. It also stops
+copying the freshness file until the next restart, so the copy it couldn't read isn't replaced
+by the history it started again from. In a test with 9 bucket addresses dropping traffic and both
+files missing, that took a little over 3 minutes in all. A download that keeps arriving slowly
+has no overall time limit, though, so it can take longer than the startup probe allows.
+Kubernetes then restarts the container, which tries the restore again, so the service stays down
+for as long as the bucket stays that slow.
+Copying the freshness file also stops until the next restart when its copy was read but couldn't
+be written to the volume, which isn't tried again.
 
 The service signs in to the bucket as the pod, through Workload Identity Federation for GKE, so
 the pod's Kubernetes service account needs Storage Object User (`roles/storage.objectUser`) on
