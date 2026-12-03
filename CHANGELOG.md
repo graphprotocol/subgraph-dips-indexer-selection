@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.2](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.1...v2.18.2) (2026-12-03)
+
+
+### Documentation
+
+* add REVIEW.md for agents ([#507](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/507)) ([80faf42](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/80faf42911a259b3cdd23c656c5e92ba8a884cbe))
+
 ## [2.18.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.0...v2.18.1) (2026-12-02)
 
 
