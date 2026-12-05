@@ -1,7 +1,7 @@
 # Build stage - install dependencies with gcc and generate protobuf code
 # Both stages are fixed by digest, so every build starts from the same image. Dependabot moves
 # the digest.
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS builder
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 WORKDIR /app
 
@@ -21,7 +21,7 @@ COPY proto/ proto/
 RUN protoc -I proto --python_out=. proto/gateway_queries.proto
 
 # Runtime stage - clean image without gcc
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /app
 
