@@ -14,7 +14,7 @@ geoip2>=5.4.0,<6.0
 tenacity>=9.2.1,<10.0
 
 # Airport data (for IATA geolocation)
-airportsdata>=20261103
+airportsdata>=20261126
 
 # Redpanda / Kafka consumer
 confluent-kafka>=2.16.2,<3.0
