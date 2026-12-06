@@ -39,7 +39,7 @@ spec:
           - name: github-registry-secret
           containers:
           - name: compute-scores
-            image: ghcr.io/graphprotocol/subgraph-dips-indexer-selection-cronjob:sha-57550f6
+            image: ghcr.io/graphprotocol/subgraph-dips-indexer-selection-cronjob:sha-80faf42
             imagePullPolicy: Always
             resources:
               requests:
