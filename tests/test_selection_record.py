@@ -53,7 +53,7 @@ COMPONENT_COLUMNS = {
     "price_per_entity": "norm_price_per_entity",
     "freshness": "norm_freshness",
 }
-FACTORS = ("uptime", "freshness", "quality", "value")
+FACTORS = ("uptime", "freshness", "quality", "value", "stake_to_fees")
 
 
 def _scores(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]:
@@ -68,9 +68,10 @@ def _scores(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
         "lat_normalized_score": 0.7,
         "uptime_score": 0.99,
         "success_rate": success_rate,
-        "stake_to_fees": 100.0,
+        "stake_to_fees": 10_000_000.0,
         "total_query_fees": 10.0,
-        "last_known_slashable_stake": 1_000.0,
+        # Enough for every indexer to score 1 on stake-to-fees, whichever price sets the fee.
+        "last_known_slashable_stake": 100_000_000.0,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
         "dst_lon": 4.9,
@@ -87,12 +88,11 @@ def _scores(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
 RANKED = [_scores(A, 0.970), _scores(B, 0.975), _scores(C, 0.980), _scores(D, 0.990)]
 # T totals just under D and shares D's operator and place, so the 2 alone are not a spread group.
 TWIN = _scores(T, 0.985, org=f"org-{D[2:4]}", dst_lat=int(D[2:4], 16) / 4)
-# X totals about 0.03, low enough for selection to replace it when it is a member.
+# X totals next to nothing, low enough for selection to replace it when it is a member.
 FAILING = _scores(
     X,
     0.5,
     uptime_score=0.5,
-    stake_to_fees=0.0001,
     lat_normalized_score=0.0,
     dips_min_grt_per_30_days=f'{{"{CHAIN}": "100000"}}',
 )
@@ -621,12 +621,14 @@ class TestStaleCandidates:
     ):
         """Once no fresh candidate is left, everyone is scored again with the stale candidates
         setting each metric's scale. B was picked before that, on a higher total than the
-        second scoring gives it, and the record keeps the total B was picked on.
+        second scoring gives it, and the record keeps the total B was picked on. With fees of
+        430 each, the stake-to-fees ratios are 1,000, 2,000 and 100,000, so B's is the best
+        until C's counts.
         """
         state = load(
-            _scores(A, 0.970, stake_to_fees=1_000.0),
-            _scores(B, 0.975, stake_to_fees=2_000.0),
-            _scores(C, 0.980, stake_to_fees=100_000.0),
+            _scores(A, 0.970, last_known_slashable_stake=430_000.0),
+            _scores(B, 0.975, last_known_slashable_stake=860_000.0),
+            _scores(C, 0.980, last_known_slashable_stake=43_000_000.0),
         )
         _judge_freshness(state, {A: "pass", B: "pass", C: "fail"})
         built: list[IndexerSelector] = []

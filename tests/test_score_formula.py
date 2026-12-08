@@ -1,9 +1,9 @@
-"""The score is uptime x freshness x quality x value.
+"""The score is uptime x freshness x quality x value x stake-to-fees.
 
-Quality blends success rate and latency, and value blends stake-to-fees with the 2 prices. A 0
-on uptime or freshness sinks the whole score, while a weak part inside quality or value only
-pulls its factor down. Selection's 3 cut-offs are fractions of the best total among the
-candidates a request can pick from, since products run lower than sums.
+Quality blends success rate and latency, and value blends the 2 prices. A 0 on uptime, freshness
+or stake-to-fees sinks the whole score, while a weak part inside quality or value only pulls
+its factor down. Selection's 3 cut-offs are fractions of the best total among the candidates a
+request can pick from, since products run lower than sums.
 """
 
 import math
@@ -15,6 +15,8 @@ from iisa.indexer_selection import (
     MIN_INDEXER_SCORE,
     MIN_SYNCED_THRESHOLD,
     REPLACEMENT_MARGIN,
+    SCORE_FACTORS,
+    VALUE_WEIGHTS,
     DeploymentId,
     IndexerSelector,
     _calculate_scores,
@@ -31,7 +33,8 @@ PARTS = {
     "norm_price_per_entity": 1.0,
 }
 QUALITY = 0.2 * 0.5 + 0.8 * 0.7
-VALUE = 0.45 * 0.6 + 0.45 * 0.4 + 0.10 * 1.0
+VALUE = 0.8 * 0.4 + 0.2 * 1.0
+STAKE_TO_FEES = 0.6
 
 
 def _total(**changes) -> float:
@@ -39,39 +42,59 @@ def _total(**changes) -> float:
 
 
 class TestFormula:
-    def test_the_total_is_the_product_of_the_4_factors(self):
+    def test_the_total_is_the_product_of_the_5_factors(self):
         factors = _score_factors(pd.DataFrame([PARTS])).iloc[0].to_dict()
 
+        assert tuple(factors) == SCORE_FACTORS
         assert factors == pytest.approx(
-            {"uptime": 0.9, "freshness": 0.8, "quality": QUALITY, "value": VALUE}
+            {
+                "uptime": 0.9,
+                "freshness": 0.8,
+                "quality": QUALITY,
+                "value": VALUE,
+                "stake_to_fees": STAKE_TO_FEES,
+            }
         )
-        assert _total() == pytest.approx(0.9 * 0.8 * QUALITY * VALUE)
+        assert _total() == pytest.approx(0.9 * 0.8 * QUALITY * VALUE * STAKE_TO_FEES)
 
-    @pytest.mark.parametrize("part", ["norm_uptime_score", "norm_freshness"])
-    def test_a_0_on_uptime_or_freshness_gives_0_overall(self, part):
+    def test_value_weighs_its_2_prices(self):
+        assert dict(VALUE_WEIGHTS) == {"base_price_per_epoch": 0.8, "price_per_entity": 0.2}
+
+    @pytest.mark.parametrize("part", ["norm_uptime_score", "norm_freshness", "norm_stake_to_fees"])
+    def test_a_0_on_uptime_freshness_or_stake_to_fees_gives_0_overall(self, part):
         assert _total(**{part: 0.0}) == 0.0
 
     def test_a_0_on_latency_alone_does_not(self):
         total = _total(norm_lat_lin_reg_coefficient=0.0)
 
-        assert total == pytest.approx(0.9 * 0.8 * (0.2 * 0.5) * VALUE)
+        assert total == pytest.approx(0.9 * 0.8 * (0.2 * 0.5) * VALUE * STAKE_TO_FEES)
         assert total > 0
 
     def test_freshness_left_out_counts_as_1(self):
         """Freshness is NaN on a chain whose checks don't yet cover 7 days, or are stale."""
-        assert _total(norm_freshness=math.nan) == pytest.approx(0.9 * QUALITY * VALUE)
+        assert _total(norm_freshness=math.nan) == pytest.approx(
+            0.9 * QUALITY * VALUE * STAKE_TO_FEES
+        )
+
+    def test_stake_to_fees_left_out_counts_as_1(self):
+        """Stake-to-fees is NaN when no indexer that sets the scale has a stake reading."""
+        assert _total(norm_stake_to_fees=math.nan) == pytest.approx(0.9 * 0.8 * QUALITY * VALUE)
 
     def test_missing_uptime_scores_0(self):
         """Indexers must prove themselves, so no data is not a neutral value."""
         assert _total(norm_uptime_score=math.nan) == 0.0
 
-    def test_a_part_missing_from_value_is_rescaled_over_the_others(self):
+    @pytest.mark.parametrize(
+        ("missing", "value"),
+        [("norm_price_per_entity", 0.4), ("norm_base_price_per_epoch", 1.0)],
+        ids=["no-entity-price", "no-base-price"],
+    )
+    def test_a_price_missing_from_value_leaves_the_other_at_full_weight(self, missing, value):
         """_normalize_metrics gives every part, so this only happens to a table built without
         one, which also logs a warning."""
-        total = _total(norm_price_per_entity=math.nan)
+        total = _total(**{missing: math.nan})
 
-        rescaled = (0.45 * 0.6 + 0.45 * 0.4) / 0.90
-        assert total == pytest.approx(0.9 * 0.8 * QUALITY * rescaled)
+        assert total == pytest.approx(0.9 * 0.8 * QUALITY * value * STAKE_TO_FEES)
 
     def test_scores_stay_within_0_and_1(self):
         ones = _total(**dict.fromkeys(PARTS, 1.0))

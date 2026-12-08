@@ -92,6 +92,7 @@ from .freshness import (
 from .indexer_selection import (
     BLEND_FULL_WEIGHT_QUERIES,
     BLEND_PRIOR_QUERIES,
+    CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
     QUALITY_WEIGHTS,
     VALUE_WEIGHTS,
     EthAddressStr,
@@ -99,6 +100,7 @@ from .indexer_selection import (
     IpfsHashStr,
     Pick,
     Step,
+    holds_stake_reading,
 )
 from .log_limit import LogLimit
 from .score_loader import (
@@ -340,9 +342,9 @@ class SelectionRequest(BaseModel):
     max_grt_per_billion_entities_per_30_days: Optional[float] = Field(
         default=None, ge=0, allow_inf_nan=False
     )  # e.g., 2000.0
-    # indexer address -> GRT per 30 days, added to the indexer's query fees before its
-    # stake-to-fees is scored. A negative or infinite fee would skew that score and a NaN
-    # one would be silently treated as 0, so each is a 422.
+    # indexer address -> GRT per 28 days, the window query fees are summed over, added to the
+    # indexer's query fees before its stake-to-fees is scored. A negative or infinite fee would
+    # skew that score and a NaN one would be silently treated as 0, so each is a 422.
     optimistic_dips_fees: Optional[
         Annotated[
             dict[_IdText, Annotated[float, Field(ge=0, allow_inf_nan=False)]],
@@ -422,6 +424,9 @@ class HealthResponse(BaseModel):
     # True while the loaded sync status still has an entry young enough to count. Entries
     # stop counting 6 hours after they were fetched, so this turns false when pushes stop.
     sync_status_loaded: bool = False
+    # True while the loaded scores hold a stake reading for at least 1 indexer. False after a
+    # score run that read no stake, when every candidate counts as 1 on stake-to-fees.
+    stake_loaded: bool = False
     # When the currently loaded scores were computed, and how old they are.
     # status flips to "degraded" once the age crosses the critical threshold,
     # which usually means the daily score push has stopped arriving.
@@ -441,16 +446,15 @@ class ScoreRequest(BaseModel):
 
 
 class ChainScore(BaseModel):
-    """An indexer's score on one chain, prices and freshness included. weighted_score is the
-    total, the product of the 4 factors (uptime, freshness, quality and value), and components
-    are the parts the factors are made from. Freshness is left out of components, and counts
-    as 1 among the factors, on a chain whose checks don't yet cover 7 days or have stopped
-    counting.
-
-    Scored against every indexer that supports the chain and has priced it, as selection does
-    before it applies a request's budget, blocklist and expected fees. queries is the indexer's
-    queries on the chain from the score job's queries_by_chain, null when the job sent none, so
-    a reader can weigh the indexer's chain totals into 1 number of its own.
+    """An indexer's score on one chain. weighted_score is the total, the product of the 5
+    factors (uptime, freshness, quality, value and stake_to_fees), and components are the parts
+    they are made from. Freshness is left out of components, and counts as 1 among the factors,
+    on a chain whose checks don't yet cover 7 days or have stopped counting; so is stake_to_fees
+    when no indexer there has a stake reading. Scored against every indexer that supports the
+    chain and has priced it, as selection does before it applies a request's budget, blocklist
+    and expected fees: with no budget, this agreement's fee comes from the chain's highest base
+    price. queries is the indexer's queries on the chain from the score job's queries_by_chain,
+    null when the job sent none, so a reader can weigh its chain totals into 1 number.
     """
 
     weighted_score: Optional[float] = None
@@ -519,11 +523,13 @@ class ScoreFormula(BaseModel):
     the indexer's over all its chains, the chain's own counting n / (n + blend_prior_queries)
     with n queries there, and in full from blend_full_weight_queries. A freshness share is taken
     over at least freshness_min_checks, and a chain is weighed once its checks span that many.
+    A stake-to-fees ratio at or below contract_minimum_stake_to_fees_ratio scores 0.
     """
 
     share_exponent: int
     quality_weights: dict[str, float]
     value_weights: dict[str, float]
+    contract_minimum_stake_to_fees_ratio: float
     blend_prior_queries: int
     blend_full_weight_queries: int
     freshness_min_checks: int
@@ -536,6 +542,7 @@ def _score_formula() -> ScoreFormula:
         share_exponent=SHARE_EXPONENT,
         quality_weights={component[metric]: w for metric, w in QUALITY_WEIGHTS.items()},
         value_weights={component[metric]: w for metric, w in VALUE_WEIGHTS.items()},
+        contract_minimum_stake_to_fees_ratio=CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
         blend_prior_queries=BLEND_PRIOR_QUERIES,
         blend_full_weight_queries=BLEND_FULL_WEIGHT_QUERIES,
         freshness_min_checks=MIN_SCORED_MINUTES,
@@ -1584,10 +1591,15 @@ async def health_check() -> HealthResponse:
     status = "healthy"
     computed_at_iso: Optional[str] = None
     age_hours: Optional[float] = None
+    stake_loaded = False
 
     data_manager = _state.data_manager
     if data_manager is not None:
-        computed_at = data_manager.snapshot.computed_at
+        # Read once, since a push swaps in a new snapshot.
+        snapshot = data_manager.snapshot
+        scores = snapshot.data
+        stake_loaded = isinstance(scores, pd.DataFrame) and holds_stake_reading(scores)
+        computed_at = snapshot.computed_at
         # isinstance guards against a leaked mock in tests and a None snapshot.
         if isinstance(computed_at, datetime):
             ts = computed_at if computed_at.tzinfo else computed_at.replace(tzinfo=timezone.utc)
@@ -1600,6 +1612,7 @@ async def health_check() -> HealthResponse:
         status=status,
         data_loaded=_state.is_ready,
         sync_status_loaded=_state.sync_status is not None and _state.sync_status.total_indexers > 0,
+        stake_loaded=stake_loaded,
         computed_at=computed_at_iso,
         scores_age_hours=round(age_hours, 1) if age_hours is not None else None,
         backups=_state.backup_health(),
@@ -1821,10 +1834,13 @@ def _priced_chains(history: pd.DataFrame) -> list[str]:
 def _chain_scores(
     history: pd.DataFrame, chains: list[str], indexer_id: Optional[str] = None
 ) -> dict[str, dict[str, ChainScore]]:
-    """Scores by indexer, then by chain, each chain scored like a selection with no budget."""
+    """Scores by indexer, then by chain, each chain scored like a selection with no budget.
+    The chains where stake-to-fees had to be left out are named in 1 warning.
+    """
     from .indexer_selection import _normalize_metrics
 
     scores: dict[str, dict[str, ChainScore]] = {}
+    without_stake: list[str] = []
     for chain in chains:
         pool, _ = _filter_by_price(history, chain, None)
         # _filter_by_price skips its checks on data without DIPs columns, so drop indexers that
@@ -1833,9 +1849,27 @@ def _chain_scores(
         if pool.empty:
             continue
         normalized = _normalize_metrics(_enrich_for_chain(pool, chain))
+        if normalized[cols.NORM_STAKE_TO_FEES].isna().all():
+            without_stake.append(chain)
         for row_indexer, score in _scores_by_indexer(normalized, chain, indexer_id).items():
             scores.setdefault(row_indexer, {})[chain] = score
+    if without_stake:
+        logger.warning(
+            "Stake-to-fees is left out of the scores on %d chain(s), where no indexer has a "
+            "stake reading, so every indexer there counts as 1 on it and is scored on the "
+            "other 4 factors. %s Chains: %s",
+            len(without_stake),
+            _CHECK_THE_JOBS_STAKE,
+            ", ".join(_log_safe(chain, 40) for chain in without_stake[:10]),
+        )
     return scores
+
+
+# What an operator should look at when the loaded scores hold no stake reading.
+_CHECK_THE_JOBS_STAKE = (
+    "Check the score job's last run: one that could not read stake, or its fallback run, "
+    "sends none."
+)
 
 
 @app.get(
@@ -2897,6 +2931,15 @@ def _selection_response(selection: _Selection, processor: IndexerSelector) -> Se
     request = selection.request
     _log_selection_reasoning(processor, request.deployment_id)
     _warn_about_stale_picks(request, processor.current_group, selection.stale)
+    if processor.stake_to_fees_left_out:
+        logger.warning(
+            "deployment=%s chain=%s stake-to-fees is left out of this selection: no indexer "
+            "that sets the scale has a stake reading, so every candidate counts as 1 on it and "
+            "is ranked on the other 4 factors. %s",
+            request.deployment_id,
+            request.chain_id,
+            _CHECK_THE_JOBS_STAKE,
+        )
     selected = _build_selected_indexers(
         list(processor.current_group), selection.history, request.chain_id
     )
@@ -2926,10 +2969,8 @@ def _warn_about_stale_picks(
 def _select_with_processor(request: SelectionRequest) -> SelectionResponse:
     """Run IndexerSelector and return a SelectionResponse for the deployment.
 
-    The selector scores each indexer as uptime x freshness x quality x value,
-    from stake-to-fees, base price, latency, uptime, freshness, success rate
-    and price-per-entity; lower is better for prices and latency, higher for
-    the rest.
+    The selector scores each indexer as uptime x freshness x quality x value x stake-to-fees,
+    from latency, uptime, freshness, success rate, the 2 prices and stake against fees.
     """
     selection = _prepare_selection(request)
     if selection.answer is not None:
@@ -3358,6 +3399,7 @@ def _selection_record(request: SelectionRequest, run: _SelectionRun) -> Selectio
             "steps": [_recorded_step(step) for step in (processor.steps if processor else [])],
             "sync_check": _recorded_sync_check(run.checks),
             "stale_fill": processor.filled_with_stale if processor else False,
+            "stake_to_fees_left_out": processor.stake_to_fees_left_out if processor else False,
             "final_group": [indexer.id for indexer in run.response.indexers],
             "decentralisation": _recorded_decentralisation(processor),
         }

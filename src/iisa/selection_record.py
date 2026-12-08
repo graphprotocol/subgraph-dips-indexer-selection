@@ -119,7 +119,7 @@ class RecordedCandidate(BaseModel):
         "selection it is the total it was picked on. Null for a member with no score."
     )
     factors: dict[str, float] = Field(
-        description="The 4 factors whose product is the total, as GET /scores/weighted names "
+        description="The 5 factors whose product is the total, as GET /scores/weighted names "
         "them. Empty for a member with no score."
     )
     components: dict[str, float] = Field(
@@ -261,6 +261,12 @@ class SelectionRecord(BaseModel):
         description="True when no fresh candidate was left, so candidates marked stale could "
         "fill places and everyone still to be picked was scored again with them setting each "
         "metric's scale."
+    )
+    stake_to_fees_left_out: bool = Field(
+        default=False,
+        description="True when no indexer that set the scale had a stake reading, so "
+        "stake_to_fees was left out: every candidate counts as 1 on it among its factors and "
+        "has no such component.",
     )
     final_group: list[str] = Field(description="The indexers the reply names, in its order.")
     decentralisation: Optional[RecordedDecentralisation] = Field(

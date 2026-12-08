@@ -2,12 +2,14 @@
 Indexer selection algorithm for IISA.
 
 Selects the best indexers for subgraphs by a total score, uptime x freshness x quality x
-value, built from latency, uptime, freshness, success rate, economic security and prices.
+value x stake-to-fees, built from latency, uptime, freshness, success rate, prices and stake
+set against fees.
 """
 
 import logging
+import math
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from types import MappingProxyType
 from typing import Any, Callable, NamedTuple, NewType, Optional, Union, cast
 
@@ -15,13 +17,23 @@ import numpy as np
 import pandas as pd
 
 from .log_limit import LogLimit
-from .score_columns import LATENCY_MS, NORM_LAT_LIN_REG_COEFFICIENT, SEL_LATENCY_CI
+from .score_columns import (
+    LAST_KNOWN_SLASHABLE_STAKE,
+    LATENCY_MS,
+    NORM_LAT_LIN_REG_COEFFICIENT,
+    NORM_STAKE_TO_FEES,
+    SEL_BASE_PRICE,
+    SEL_LATENCY_CI,
+    STAKE_READ_AT,
+    TOTAL_QUERY_FEES,
+)
 from .share_score import shaped_share
 
 __all__ = [
     "IndexerSelector",
     "Pick",
     "Step",
+    "holds_stake_reading",
     "read_metric",
     "DeploymentId",
     "IndexerId",
@@ -53,13 +65,13 @@ REPLACEMENT_MARGIN = 0.50
 # fraction of B; below it, it competes on its total alone.
 MIN_SYNCED_THRESHOLD = 0.60
 
-# An indexer's total is uptime x freshness x quality x value, each in [0, 1]; docs/scoring.md
-# sets the formula out in full. Quality and value are weighted averages of their parts.
+# An indexer's total is uptime x freshness x quality x value x stake-to-fees, each in [0, 1];
+# docs/scoring.md sets the formula out in full. Quality and value are weighted averages of
+# their parts.
 QUALITY_SUCCESS_RATE_WEIGHT = 0.2
 QUALITY_LATENCY_WEIGHT = 0.8
-VALUE_STAKE_TO_FEES_WEIGHT = 0.45
-VALUE_BASE_PRICE_WEIGHT = 0.45
-VALUE_ENTITY_PRICE_WEIGHT = 0.10
+VALUE_BASE_PRICE_WEIGHT = 0.8
+VALUE_ENTITY_PRICE_WEIGHT = 0.2
 
 # Each part's weight within its factor, by the metric its norm_ column is named after.
 QUALITY_WEIGHTS: Mapping[str, float] = MappingProxyType(
@@ -70,19 +82,28 @@ QUALITY_WEIGHTS: Mapping[str, float] = MappingProxyType(
 )
 VALUE_WEIGHTS: Mapping[str, float] = MappingProxyType(
     {
-        "stake_to_fees": VALUE_STAKE_TO_FEES_WEIGHT,
         "base_price_per_epoch": VALUE_BASE_PRICE_WEIGHT,
         "price_per_entity": VALUE_ENTITY_PRICE_WEIGHT,
     }
 )
+
+# The contract minimum stake-to-fees ratio: an indexer whose stake-to-fees ratio is at or below
+# it scores 0 on stake-to-fees. A fixed value for now; the score job will read the value set in
+# the contract on chain and supply it with the scores.
+CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO = 10
+
+# Fees in a stake-to-fees ratio cover the 28 days the score job sums query fees over, while
+# prices are quoted per 30 days, so a price counts for 28/30 of itself among the fees.
+QUERY_FEE_WINDOW_DAYS = 28
+PRICE_PERIOD_DAYS = 30
 
 # The score job's chain blend, chain_quality.PRIOR_QUERIES and FULL_WEIGHT_QUERIES, which the
 # service only reports; docs/scoring.md's constants table ties these copies to the job's.
 BLEND_PRIOR_QUERIES = 250
 BLEND_FULL_WEIGHT_QUERIES = 10_000
 
-# The 4 factors whose product is the total, in the order they are reported.
-SCORE_FACTORS = ("uptime", "freshness", "quality", "value")
+# The 5 factors whose product is the total, in the order they are reported.
+SCORE_FACTORS = ("uptime", "freshness", "quality", "value", "stake_to_fees")
 
 
 class Pick(NamedTuple):
@@ -141,10 +162,11 @@ class IndexerSelector:
         stale_indexers: Optional[list[IndexerId]] = None,
         entity_price_ceiling: Optional[float] = None,
     ):
-        """Run scoring for one deployment. optimistic_dips_fees lowers stake_to_fees for indexers
-        that already hold agreements (load-balancing); price_ceiling and entity_price_ceiling are
-        the payer's ceilings the 2 prices are scored against; synced_indexers are preferred so
-        queries serve right after acceptance; stale_indexers fill only places nobody else can.
+        """Run scoring for one deployment. optimistic_dips_fees, in GRT per 28 days, join the fees
+        of indexers that already hold agreements, lowering their stake-to-fees; price_ceiling and
+        entity_price_ceiling are the payer's ceilings the 2 prices are scored against, the first
+        also giving this agreement's fee; synced_indexers are preferred so queries serve right
+        after acceptance; stale_indexers fill only places nobody else can.
         """
         self.data = pd.DataFrame(history)
         self.deployment_id = deployment_id
@@ -224,27 +246,19 @@ class IndexerSelector:
         """
         Process data by normalizing metrics and calculating total scores.
         """
-        # Add dipper's expected fees from accepted agreements to the query fees
-        # before normalisation, so stake_to_fees can tell indexers apart even
+        # Dipper's expected fees from accepted agreements join each indexer's query fees when
+        # stake-to-fees is scored (see _fees_counted), so it can tell indexers apart even
         # before on-chain payment claims appear.
-        if self.optimistic_dips_fees and "total_query_fees" in self.data.columns:
-            dips_adjustment = self.data["indexer"].map(self.optimistic_dips_fees).fillna(0.0)
-            effective_fees = self.data["total_query_fees"].fillna(0.0) + dips_adjustment
-
-            if "last_known_slashable_stake" in self.data.columns:
-                self.data["stake_to_fees"] = self.data[
-                    "last_known_slashable_stake"
-                ] / effective_fees.replace(0.0, float("nan"))
-                # Drop pre-normalised column so _normalize_metrics recomputes it
-                self.data = self.data.drop(columns=["norm_stake_to_fees"], errors="ignore")
-
-            adjusted_count = (dips_adjustment > 0).sum()
+        if self.optimistic_dips_fees and "indexer" in self.data.columns:
+            held = self.data["indexer"].map(self.optimistic_dips_fees).fillna(0.0)
             logger.info(
-                "deployment=%s applied optimistic DIPs fees to %d/%d indexers",
+                "deployment=%s counting optimistic DIPs fees for %d/%d indexers",
                 self.deployment_id,
-                adjusted_count,
+                (held > 0).sum(),
                 len(self.data),
             )
+        if self.price_ceiling is None:
+            self._warn_about_no_ceiling()
 
         # Get the current group of indexers for the subgraph using '_get_current_group'
         self.current_group = self._get_current_group()
@@ -287,7 +301,7 @@ class IndexerSelector:
 
     def _normalize_and_score(self):
         """Normalise the metrics and work out each indexer's total, kept in weighted_score, the
-        name the total has always had, beside its 4 factors in factor_ columns.
+        name the total has always had, beside its 5 factors in factor_ columns.
 
         Returns the processed DataFrame; on a normalisation or scoring error it
         falls back to raw data / NaN scores rather than raising.
@@ -298,6 +312,8 @@ class IndexerSelector:
                 price_ceiling=self.price_ceiling,
                 scale_rows=self._scale_rows(),
                 entity_price_ceiling=self.entity_price_ceiling,
+                dips_fees=self.optimistic_dips_fees,
+                members=self.initial_group,
             )
             logger.debug(
                 "deployment=%s normalized %d indexers",
@@ -336,6 +352,32 @@ class IndexerSelector:
         unpickable = self._unpickable_indexers(for_a_fill_in=self._filling_with_stale)
         excluded = (unpickable - set(self.current_group)) | blocked
         return ~self.data["indexer"].isin(excluded)
+
+    def _warn_about_no_ceiling(self) -> None:
+        """Warn, at most once in STAKE_WARNING_MINUTES, that the request carries no base price
+        ceiling, which a selection request usually does: this agreement's fee is then worked
+        out from the candidates' prices (see _ceiling_stand_in).
+        """
+        held_back = _STAKE_WARNINGS.allow("no_ceiling", _current_minute())
+        if held_back is None:
+            return
+        logger.warning(
+            "deployment=%s the selection request has no base price ceiling, so this agreement's "
+            "fee in its stake-to-fees scores is worked out from the highest base price among "
+            "the candidates instead of from what the payer will pay. Logged at most once every "
+            "%d minutes, with %d held back since the last",
+            self.deployment_id,
+            STAKE_WARNING_MINUTES,
+            held_back,
+        )
+
+    @property
+    def stake_to_fees_left_out(self) -> bool:
+        """Whether, as the selection ended, no indexer that set the scale had a stake reading,
+        so stake-to-fees was left out and every candidate counted as 1 on it.
+        """
+        scores = self.data.get(NORM_STAKE_TO_FEES)
+        return scores is not None and len(scores) > 0 and bool(scores.isna().all())
 
     def _assign_indexers_to_subgraph(self):
         """
@@ -887,10 +929,10 @@ class IndexerSelector:
         return all_synced_candidates
 
 
-# Norm columns the CronJob ships already normalised and the selector keeps: latency, for scores
-# without latency_ms, and stake_to_fees in degraded mode (a neutral 0.5). Every other metric is
-# recomputed from its raw value, so a pre-scaled copy can't replace the selector's own scaling.
-_PRECOMPUTED_NORM_COLUMNS = frozenset({NORM_LAT_LIN_REG_COEFFICIENT, "norm_stake_to_fees"})
+# The norm column the CronJob ships already normalised and the selector keeps: latency, for
+# scores without latency_ms. Every other metric is recomputed from its raw value, so a pushed
+# copy, such as a degraded run's stake-to-fees of 0.5, can't replace the selector's own.
+_PRECOMPUTED_NORM_COLUMNS = frozenset({NORM_LAT_LIN_REG_COEFFICIENT})
 
 # Latency in ms is scored on a fixed curve, the shape of the gateway's own latency score made
 # steeper: 1 at 0ms, about 0.96 at 50ms, 0.52 at the midpoint and 0.04 at 500ms, and never below
@@ -904,9 +946,17 @@ LATENCY_FLOOR_SCORE = 0.001
 LATENCY_FALLBACK_WARNING_MINUTES = 10
 _LATENCY_FALLBACK_WARNINGS = LogLimit(LATENCY_FALLBACK_WARNING_MINUTES)
 
+# Warnings about stake that every request would otherwise repeat are logged at most once in
+# this many minutes: once for each indexer with no stake reading, and once for each other kind.
+STAKE_WARNING_MINUTES = 10
+_STAKE_WARNINGS = LogLimit(STAKE_WARNING_MINUTES)
+# The most indexers 1 such warning names; those left over are named by the warnings after it.
+STAKE_WARNING_NAMES = 20
+
 # Norm columns left missing rather than scored 0 when there is nothing to score, so the total
-# leaves them out: freshness, on a chain whose checks don't yet cover 7 days, counts as 1.
-_LEFT_OUT_WHEN_MISSING = frozenset({"norm_freshness"})
+# leaves them out and they count as 1: freshness, on a chain whose checks don't yet cover 7
+# days, and stake-to-fees, when no indexer that sets the scale has a stake reading.
+_LEFT_OUT_WHEN_MISSING = frozenset({"norm_freshness", NORM_STAKE_TO_FEES})
 
 # A normaliser takes a metric's values and, optionally, a mask of the rows whose values set its
 # scale (best, worst, cutoff). Rows outside the mask are scored on that scale, clipped to [0, 1].
@@ -918,6 +968,8 @@ def _normalize_metrics(
     price_ceiling: Optional[float] = None,
     scale_rows: Optional[pd.Series] = None,
     entity_price_ceiling: Optional[float] = None,
+    dips_fees: Optional[Mapping[str, float]] = None,
+    members: Collection[str] = (),
 ) -> pd.DataFrame:
     """Normalise each metric to [0, 1], where 1 is best. The 2 ceilings, when given, replace the
     observed max for the 2 prices; scale_rows, when given, are the rows that set each metric's
@@ -931,7 +983,6 @@ def _normalize_metrics(
         latency,
         # higher is better
         ("norm_uptime_score", "% up_x", _normalize_uptime),
-        ("norm_stake_to_fees", "stake_to_fees", _normalize_stake_to_fees),
         # higher is better
         ("norm_success_rate", "average_status", _normalize_success_rate),
         (
@@ -949,7 +1000,7 @@ def _normalize_metrics(
     ]
 
     if merged.empty:
-        for norm_col, _, _ in metrics:
+        for norm_col in [*(metric[0] for metric in metrics), NORM_STAKE_TO_FEES]:
             merged[norm_col] = pd.Series(dtype=float)
         return merged
 
@@ -957,6 +1008,10 @@ def _normalize_metrics(
     if scale_rows is not None and not scale_rows.any():
         scale_rows = None
 
+    # Worked out from stake and fees on every request, so a pushed copy is never kept.
+    merged[NORM_STAKE_TO_FEES] = _score_stake_to_fees(
+        merged, price_ceiling, scale_rows, dips_fees, members
+    )
     for norm_col, source_col, normalize in metrics:
         if norm_col in precomputed and norm_col in merged.columns:
             merged[norm_col] = _carried_scores(merged, norm_col)
@@ -1046,13 +1101,18 @@ def read_metric(merged: pd.DataFrame, column: str) -> tuple[pd.Series, pd.Series
     number, such as text, also becomes NaN and is flagged in ``unreadable``.
     """
     values = merged[column]
-    if pd.api.types.is_numeric_dtype(values):
-        return values.astype(float), pd.Series(False, index=values.index)
-    numbers = values.map(_float_or_nan).astype(float)
+    numbers = _as_numbers(values)
     unreadable = values.notna() & numbers.isna()
     if unreadable.any():
         _warn_scored_as_zero(merged, column, unreadable, "do not read as numbers")
     return numbers, unreadable
+
+
+def _as_numbers(values: pd.Series) -> pd.Series:
+    """The values as floats, NaN for one that is missing or does not read as a number."""
+    if pd.api.types.is_numeric_dtype(values):
+        return values.astype(float)
+    return values.map(_float_or_nan).astype(float)
 
 
 def _float_or_nan(value: Any) -> float:
@@ -1101,21 +1161,200 @@ def _score_latency_ms(latency_ms: pd.Series) -> pd.Series:
     return cast(pd.Series, curve.clip(LATENCY_FLOOR_SCORE, 1.0).where(finite, 0.0))
 
 
-def _normalize_stake_to_fees(
-    stake_to_fees: pd.Series, scale_rows: Optional[pd.Series] = None
+def _score_stake_to_fees(
+    merged: pd.DataFrame,
+    price_ceiling: Optional[float] = None,
+    scale_rows: Optional[pd.Series] = None,
+    dips_fees: Optional[Mapping[str, float]] = None,
+    members: Collection[str] = (),
 ) -> pd.Series:
-    """Normalise stake to fees ratio (higher = more capacity = better).
-
-    Indexers with zero fees get NaN (infinite ratio = maximum capacity).
-    Fill NaN above the max finite value so they normalise to 1.0.
+    """Each row's stake-to-fees score: its stake over its fees for 28 days (see _fees_counted),
+    placed on a log scale from the contract minimum to the best ratio (see _score_ratios). An
+    indexer with no stake reading scores 0, with a warning. When no row that sets the scale has
+    one, every row is NaN: the factor is left out and counts as 1 (see _score_factors), which
+    the caller reports, since scoring runs more than once for 1 request.
     """
-    stf = stake_to_fees.copy()
-    finite_max = _scale_values(stf, scale_rows).max()
-    fill_value = (finite_max + 1.0) if pd.notna(finite_max) else 1.0
-    stf = stf.fillna(fill_value)
-    # When every indexer on the scale has zero fees the scale is flat and min-max gives 0, so
-    # set zero-fee rows to 1.0 directly.
-    return _normalize_generic(stf, scale_rows).where(stake_to_fees.notna(), 1.0)
+    stake = _stake_readings(merged)
+    sets_scale = pd.Series(True, index=merged.index) if scale_rows is None else scale_rows
+    if not stake[sets_scale].notna().any():
+        return pd.Series(np.nan, index=merged.index)
+    _warn_about_missing_stake(merged, stake.isna())
+    agreement_fee = _agreement_fee(merged, price_ceiling, sets_scale)
+    fees = _fees_counted(merged, agreement_fee, dips_fees or {}, members, stake.notna())
+    ratios = _stake_to_fees_ratios(stake, fees)
+    return _score_ratios(ratios, sets_scale).mask(stake.isna(), 0.0)
+
+
+def _stake_readings(merged: pd.DataFrame) -> pd.Series:
+    """Each row's stake as a number, NaN where the scores hold no reading of it: the value is
+    absent, is not a finite number, or is a 0 the score job never read. The job gives every
+    stake it reads a read time, and its fallback run, which reads none, sends 0 without one.
+    Scores from before read times have no such column, so a 0 in them counts as a reading.
+    """
+    if LAST_KNOWN_SLASHABLE_STAKE not in merged.columns:
+        return pd.Series(np.nan, index=merged.index)
+    stake = _as_numbers(merged[LAST_KNOWN_SLASHABLE_STAKE])
+    stake = stake.where(np.isfinite(stake))
+    if STAKE_READ_AT in merged.columns:
+        stake = stake.mask((stake == 0) & merged[STAKE_READ_AT].isna())
+    return stake
+
+
+def holds_stake_reading(scores: pd.DataFrame) -> bool:
+    """Whether the scores hold a stake reading for at least 1 indexer (see _stake_readings)."""
+    return bool(_stake_readings(scores).notna().any())
+
+
+def _warn_about_missing_stake(merged: pd.DataFrame, missing: pd.Series) -> None:
+    """Name the indexers that score 0 on stake-to-fees for want of a stake reading: each at
+    most once in STAKE_WARNING_MINUTES, and at most STAKE_WARNING_NAMES of them in 1 line.
+    """
+    if not missing.any() or "indexer" not in merged.columns:
+        return
+    now = _current_minute()
+    named: list[str] = []
+    for indexer in merged.loc[missing, "indexer"]:
+        if len(named) == STAKE_WARNING_NAMES:
+            break
+        if _STAKE_WARNINGS.allow(f"no_stake:{indexer}", now) is not None:
+            named.append(str(indexer))
+    if named:
+        logger.warning(
+            "Scoring %d indexer(s) 0 on stake-to-fees, as the loaded scores hold no stake "
+            "reading for them. Each is named at most once every %d minutes: %s",
+            len(named),
+            STAKE_WARNING_MINUTES,
+            ", ".join(named),
+        )
+
+
+def _agreement_fee(
+    merged: pd.DataFrame, price_ceiling: Optional[float], sets_scale: pd.Series
+) -> float:
+    """This agreement's fee: what the agreement being filled pays over the 28 days fees are
+    counted for, at the payer's base price ceiling, which is quoted per 30 days. It is the same
+    for every candidate, so no candidate's own price moves its score. A request without a
+    ceiling takes a stand-in from the prices of the rows that set the scale.
+    """
+    ceiling = price_ceiling
+    if ceiling is None:
+        prices = pd.Series(dtype=float)
+        if SEL_BASE_PRICE in merged.columns:
+            prices = _as_numbers(merged.loc[sets_scale, SEL_BASE_PRICE])
+        ceiling = _ceiling_stand_in(prices[np.isfinite(prices) & (prices >= 0)])
+        logger.debug(
+            "No base price ceiling to score stake-to-fees with, so this agreement's fee is "
+            "worked out from a stand-in of %s GRT per 30 days, from %d base price(s)",
+            ceiling,
+            len(prices),
+        )
+    return max(float(ceiling), 0.0) * QUERY_FEE_WINDOW_DAYS / PRICE_PERIOD_DAYS
+
+
+def _ceiling_stand_in(base_prices: pd.Series) -> float:
+    """The price that stands in for the payer's base price ceiling when a request has none,
+    from the base prices of the rows that set the scale: the highest, as price scoring uses
+    too, or 0 with no price to go on. Which price should stand in is not settled yet: the
+    median is the alternative, a change to the last line.
+    """
+    if base_prices.empty:
+        return 0.0
+    return float(base_prices.max())
+
+
+def _fees_counted(
+    merged: pd.DataFrame,
+    agreement_fee: float,
+    dips_fees: Mapping[str, float],
+    members: Collection[str],
+    has_stake: pd.Series,
+) -> pd.Series:
+    """Each row's fees for 28 days, the bottom of its stake-to-fees ratio: its query fees, the
+    DIPs fees dipper holds for it (dips_fees, 0 for an indexer it doesn't name) and this
+    agreement's fee. Dipper's figure for a member of the deployment's group already includes
+    this agreement, so a member's fees are its query fees plus the larger of the 2.
+    """
+    if "indexer" in merged.columns:
+        indexers = merged["indexer"]
+    else:
+        indexers = pd.Series(None, index=merged.index, dtype=object)
+    held = indexers.map(dict(dips_fees)).astype(float).fillna(0.0)
+    is_member = indexers.isin(list(members))
+    on_top = held.clip(lower=agreement_fee).where(is_member, held + agreement_fee)
+    return _query_fees(merged, has_stake) + on_top
+
+
+def _query_fees(merged: pd.DataFrame, has_stake: pd.Series) -> pd.Series:
+    """Each row's query fees over the job's 28-day window. Fees that are missing, or not a
+    finite number of 0 or more, count as 0, with a warning when the indexer has a stake
+    reading, since the job sends fees with every stake it reads.
+    """
+    if TOTAL_QUERY_FEES in merged.columns:
+        fees = _as_numbers(merged[TOTAL_QUERY_FEES])
+    else:
+        fees = pd.Series(np.nan, index=merged.index)
+    usable = np.isfinite(fees) & (fees >= 0)
+    unread = int((has_stake & ~usable).sum())
+    held_back = _STAKE_WARNINGS.allow("query_fees", _current_minute()) if unread else None
+    if held_back is not None:
+        logger.warning(
+            "%d indexer(s) with a stake reading have no readable query fees in the loaded "
+            "scores, so their stake-to-fees counts those fees as 0. Logged at most once every "
+            "%d minutes, with %d held back since the last",
+            unread,
+            STAKE_WARNING_MINUTES,
+            held_back,
+        )
+    return fees.where(usable, 0.0)
+
+
+def _stake_to_fees_ratios(stake: pd.Series, fees: pd.Series) -> pd.Series:
+    """Each row's stake-to-fees ratio, NaN without a stake reading. With no fees at all, the
+    ratio of a stake above 0 is infinite and that of no stake is 0.
+    """
+    ratios = stake / fees.where(fees > 0)
+    no_fees = fees <= 0
+    return ratios.mask(no_fees & (stake > 0), np.inf).mask(no_fees & (stake <= 0), 0.0)
+
+
+def _score_ratios(ratios: pd.Series, sets_scale: pd.Series) -> pd.Series:
+    """Score each stake-to-fees ratio as log(ratio / minimum) / log(best / minimum), held to
+    [0, 1]: 0 at the contract minimum or below, 1 at the best or above. The best is the highest
+    finite ratio among the rows that set the scale, or among all rows when none of theirs is
+    finite. When it is at or below the minimum, everyone scores 0, with a warning. An infinite
+    ratio always scores 1. A missing ratio is the caller's to score.
+    """
+    minimum = CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO
+    finite = pd.Series(np.isfinite(ratios), index=ratios.index)
+    scale = ratios[finite & sets_scale]
+    if scale.empty:
+        scale = ratios[finite]
+    best = float(scale.max()) if not scale.empty else math.nan
+    if best > minimum:
+        steps = np.log(ratios.clip(lower=minimum) / minimum) / math.log(best / minimum)
+        return cast(pd.Series, steps.clip(upper=1.0))
+    if not scale.empty:
+        _warn_about_best_ratio(best)
+    return pd.Series(0.0, index=ratios.index).mask(ratios == np.inf, 1.0)
+
+
+def _warn_about_best_ratio(best: float) -> None:
+    """Warn, at most once in STAKE_WARNING_MINUTES, that every candidate scores 0 on
+    stake-to-fees, and so totals 0, because the best ratio is no higher than the minimum.
+    """
+    held_back = _STAKE_WARNINGS.allow("best_ratio", _current_minute())
+    if held_back is None:
+        return
+    logger.warning(
+        "Every candidate scores 0 on stake-to-fees, and so totals 0: the best stake-to-fees "
+        "ratio among the indexers that set the scale is %.4g, at or below the contract minimum "
+        "stake-to-fees ratio of %s. Logged at most once every %d minutes, with %d held back "
+        "since the last",
+        best,
+        CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
+        STAKE_WARNING_MINUTES,
+        held_back,
+    )
 
 
 def _normalize_base_price_per_epoch(
@@ -1211,11 +1450,11 @@ def _normalize_freshness(
 
 
 def _score_factors(df: pd.DataFrame) -> pd.DataFrame:
-    """Each row's 4 factors, whose product is its total, from its norm_ columns: uptime, 0 when
-    missing; freshness, 1 when missing, as on a chain where it isn't weighed; and quality and
-    value, each the weighted average of its parts present. _normalize_metrics gives every part,
-    so a part is only missing from a table built without it; it then drops out and the others
-    are rescaled, with a warning. Raises ValueError if a row has no part of quality or of value.
+    """Each row's 5 factors, whose product is its total, from its norm_ columns: uptime, 0 when
+    missing; freshness and stake-to-fees, 1 when missing, as when they are left out; and
+    quality and value, each the weighted average of its parts present. _normalize_metrics gives
+    every part, so one is only missing from a table built without it; it then drops out and the
+    rest are rescaled, with a warning. Raises ValueError if a row has no part of either.
     """
     return pd.DataFrame(
         {
@@ -1223,13 +1462,14 @@ def _score_factors(df: pd.DataFrame) -> pd.DataFrame:
             "freshness": _norm_column(df, "freshness").fillna(1.0),
             "quality": _weighted_average(df, QUALITY_WEIGHTS),
             "value": _weighted_average(df, VALUE_WEIGHTS),
+            "stake_to_fees": _norm_column(df, "stake_to_fees").fillna(1.0),
         },
         index=df.index,
     )
 
 
 def _calculate_scores(df: pd.DataFrame) -> pd.Series:
-    """Each row's total, uptime x freshness x quality x value (see _score_factors)."""
+    """Each row's total, the product of its 5 factors (see _score_factors)."""
     return _score_factors(df).prod(axis=1)
 
 

@@ -286,7 +286,7 @@ class TestIndexerSelector:
         normalized_data = sample_data.copy()
         mock_normalize.return_value = normalized_data
         mock_score_factors.return_value = pd.DataFrame(
-            {"uptime": 0.5, "freshness": 1.0, "quality": 0.8, "value": 0.5},
+            {"uptime": 0.5, "freshness": 1.0, "quality": 0.8, "value": 0.5, "stake_to_fees": 0.5},
             index=normalized_data.index,
         )
 
@@ -298,8 +298,9 @@ class TestIndexerSelector:
         assert mock_score_factors.call_args[0][0] is normalized_data
 
         assert (result["factor_quality"] == 0.8).all()
+        assert (result["factor_stake_to_fees"] == 0.5).all()
         expected_scores = pd.Series(
-            [0.2] * len(sample_data), name="weighted_score", index=result.index
+            [0.1] * len(sample_data), name="weighted_score", index=result.index
         )
         pd.testing.assert_series_equal(result["weighted_score"], expected_scores)
 
@@ -881,17 +882,21 @@ class TestSwapHelpers:
 
 
 class TestOptimisticDipsFees:
-    """Expected DIPs fees join the query fees before stake_to_fees is normalised."""
+    """Expected DIPs fees join the query fees before stake-to-fees is scored."""
 
-    def test_recomputes_stake_to_fees_and_its_normalised_column(self):
+    def test_dips_fees_join_the_query_fees_and_the_pushed_score_is_not_kept(self):
+        """A and B hold the same stake over the same query fees, and A's 90 of DIPs fees bring
+        its ratio from 1,000 down to 100: 1 step of 10 over the contract minimum of 10, where
+        B is 2 steps over it and C, the best, 3.
+        """
         history = pd.DataFrame(
             {
                 "indexer": ["A", "B", "C"],
                 "destination_loc": ["loc1", "loc2", "loc3"],
                 "org": ["org1", "org2", "org3"],
-                "last_known_slashable_stake": [100.0, 200.0, 300.0],
+                "last_known_slashable_stake": [10_000.0, 10_000.0, 100_000.0],
                 "total_query_fees": [10.0, 10.0, 10.0],
-                # Stale pre-normalised values that must be recomputed, not kept.
+                # The score job's own copy, which must be worked out again, not kept.
                 "norm_stake_to_fees": [0.5, 0.5, 0.5],
             }
         )
@@ -903,8 +908,7 @@ class TestOptimisticDipsFees:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["stake_to_fees"]) == [1.0, 20.0, 30.0]
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([0.0, 19 / 29, 1.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1 / 3, 2 / 3, 1.0])
         assert list(history["norm_stake_to_fees"]) == [0.5, 0.5, 0.5]
 
 
@@ -976,6 +980,13 @@ class TestUptimeAndSuccessRateScaling:
 class TestScaleSetByPickableIndexers:
     """Only the group and indexers this request can pick set each metric's best and worst."""
 
+    # Over query fees of 1 each, stake-to-fees ratios of 10,000, 1,000 and 100: 3, 2 and 1 steps
+    # of 10 over the contract minimum ratio of 10.
+    STAKE = {
+        "last_known_slashable_stake": [10_000.0, 1_000.0, 100.0],
+        "total_query_fees": [1.0, 1.0, 1.0],
+    }
+
     @staticmethod
     def _history(**metrics):
         return pd.DataFrame(
@@ -997,8 +1008,8 @@ class TestScaleSetByPickableIndexers:
         ids=["blocked", "declined", "pending"],
     )
     def test_unpickable_indexer_does_not_set_the_scale(self, exclusion):
-        """A at 100 can't be picked, so B at 10 is the best and C at 5 the worst."""
-        history = self._history(stake_to_fees=[100.0, 10.0, 5.0])
+        """A can't be picked, so B's ratio is the best and C is half the steps to it."""
+        history = self._history(**self.STAKE)
 
         processor = IndexerSelector(
             history=history, deployment_id=DeploymentId("test_subgraph"), **exclusion
@@ -1006,11 +1017,11 @@ class TestScaleSetByPickableIndexers:
 
         # A sits above the best B sets, so it is clipped to 1.
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.5])
 
     def test_group_member_still_sets_the_scale(self):
-        """A is already in the group, so its 100 stays the best the candidates are held to."""
-        history = self._history(stake_to_fees=[100.0, 10.0, 5.0])
+        """A is already in the group, so its ratio stays the best the candidates are held to."""
+        history = self._history(**self.STAKE)
 
         processor = IndexerSelector(
             history=history,
@@ -1019,7 +1030,7 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 5 / 95, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 2 / 3, 1 / 3])
 
     @pytest.mark.parametrize(
         "exclusion",
@@ -1030,8 +1041,8 @@ class TestScaleSetByPickableIndexers:
         ids=["blocked", "declined"],
     )
     def test_blocked_group_member_does_not_set_the_scale(self, exclusion):
-        """A is in the group but blocked, so B's 10 is the best, not A's 100."""
-        history = self._history(stake_to_fees=[100.0, 10.0, 5.0])
+        """A is in the group but blocked, so B's ratio is the best, not A's."""
+        history = self._history(**self.STAKE)
 
         processor = IndexerSelector(
             history=history,
@@ -1041,11 +1052,13 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.5])
 
     def test_zero_fee_candidates_keep_full_stake_to_fees_marks(self):
         """With only zero-fee indexers left to pick, they still score 1.0 (maximum capacity)."""
-        history = self._history(stake_to_fees=[100.0, np.nan, np.nan])
+        history = self._history(
+            last_known_slashable_stake=[100.0, 50.0, 50.0], total_query_fees=[1.0, 0.0, 0.0]
+        )
 
         processor = IndexerSelector(
             history=history,
@@ -1069,9 +1082,13 @@ class TestScaleSetByPickableIndexers:
         data = processor.data.set_index("indexer")
         assert list(data["norm_price_per_entity"]) == pytest.approx([0.0, 0.0, 0.5])
 
-    def test_blocked_indexer_does_not_stretch_a_min_max_scale(self):
-        """A blocked indexer's outsized stake_to_fees doesn't squash the pickable ones together."""
-        history = self._history(stake_to_fees=[100.0, 10.0, 5.0])
+    def test_blocked_indexer_does_not_stretch_the_stake_to_fees_scale(self):
+        """A blocked indexer's outsized stake doesn't squash the pickable ones together: were
+        A's ratio of 1,000,000,000,000 the best, B would score 2/11 and C 1/11.
+        """
+        history = self._history(
+            last_known_slashable_stake=[1e12, 1_000.0, 100.0], total_query_fees=[1.0, 1.0, 1.0]
+        )
 
         processor = IndexerSelector(
             history=history,
@@ -1080,10 +1097,10 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.5])
 
     def test_scales_against_everyone_when_no_indexer_can_be_picked(self):
-        history = self._history(stake_to_fees=[100.0, 10.0, 5.0])
+        history = self._history(**self.STAKE)
 
         processor = IndexerSelector(
             history=history,
@@ -1092,7 +1109,7 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 5 / 95, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 2 / 3, 1 / 3])
 
     def test_unreadable_value_scores_zero_without_moving_the_pickable_scale(self):
         """D's text scores 0 and blocked A sets nothing, so B and C alone set the scale."""
@@ -1101,7 +1118,8 @@ class TestScaleSetByPickableIndexers:
                 "indexer": ["A", "B", "C", "D"],
                 "destination_loc": ["loc1", "loc2", "loc3", "loc4"],
                 "org": ["org1", "org2", "org3", "org4"],
-                "stake_to_fees": [100.0, 10.0, 5.0, "abc"],
+                "last_known_slashable_stake": [10_000.0, 1_000.0, 100.0, "abc"],
+                "total_query_fees": [1.0, 1.0, 1.0, 1.0],
             }
         )
 
@@ -1112,11 +1130,11 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.0, 0.0])
+        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 1.0, 0.5, 0.0])
 
     def test_scales_against_readable_values_when_no_pickable_value_reads(self):
         """C, the only pickable indexer, sent text, so blocked A and B set the scale instead."""
-        history = self._history(stake_to_fees=[100.0, 50.0, "abc"])
+        history = self._history(price_per_entity=[2.0, 1.0, "abc"])
 
         processor = IndexerSelector(
             history=history,
@@ -1125,7 +1143,26 @@ class TestScaleSetByPickableIndexers:
         )
 
         data = processor.data.set_index("indexer")
-        assert list(data["norm_stake_to_fees"]) == pytest.approx([1.0, 0.0, 0.0])
+        assert list(data["norm_price_per_entity"]) == pytest.approx([0.0, 0.5, 0.0])
+
+    def test_stake_to_fees_is_left_out_when_no_pickable_indexer_has_a_stake_reading(self):
+        """Stake-to-fees is the exception: with text for the stake of C, the only pickable
+        indexer, blocked A and B do not set the scale and every indexer counts as 1 on it.
+        """
+        history = self._history(
+            last_known_slashable_stake=[10_000.0, 1_000.0, "abc"],
+            total_query_fees=[1.0, 1.0, 1.0],
+        )
+
+        processor = IndexerSelector(
+            history=history,
+            deployment_id=DeploymentId("test_subgraph"),
+            indexer_denylist=[IndexerId("A"), IndexerId("B")],
+        )
+
+        assert processor.stake_to_fees_left_out
+        assert processor.data["norm_stake_to_fees"].isna().all()
+        assert list(processor.data["factor_stake_to_fees"]) == [1.0, 1.0, 1.0]
 
 
 class TestAssignAction:
@@ -1238,7 +1275,9 @@ class TestNormalizeMetrics:
                     12.121212,
                 ],
                 "% up_x": [0, 10, 50, 75.7575, 99.9],
-                "stake_to_fees": [-5.15, 0, 1.125, 3, 120],
+                # Over the fee of about 933 that the highest base price gives, the last 3 are
+                # above the contract minimum stake-to-fees ratio of 10.
+                "last_known_slashable_stake": [-5.15, 0, 11_250, 30_000, 1_200_000],
                 "average_status": [0, 1, 50, 75.7575, 99.9],
                 "base_price_per_epoch": [10, 200, 300, 400.457, 1000],
                 "price_per_entity": [0.1, 0.2, 0.3, 0.4, 0.5],
@@ -1256,7 +1295,7 @@ class TestNormalizeMetrics:
             # Original columns
             "Latency Coefficient + Error Confidence Interval",
             "% up_x",
-            "stake_to_fees",
+            "last_known_slashable_stake",
             "average_status",
             "base_price_per_epoch",
             "price_per_entity",
@@ -1286,6 +1325,9 @@ class TestNormalizeMetrics:
         ]
         for col in normalized_columns:
             assert result[col].between(0, 1).all()
+        assert result["norm_stake_to_fees"].tolist()[:2] == [0.0, 0.0]
+        assert result["norm_stake_to_fees"].iloc[2:].is_monotonic_increasing
+        assert result["norm_stake_to_fees"].iloc[-1] == 1.0
 
     def test_normalize_generic(self):
         # Test the normalize_generic function
@@ -1335,11 +1377,12 @@ class TestNormalizeMetrics:
         # Act
         result = _normalize_metrics(df)
 
-        # Assert: uptime and success rate rescored, latency and stake_to_fees kept.
+        # Assert: uptime and success rate rescored and latency kept. Stake-to-fees is worked
+        # out again too, and with no stake reading here it is left out rather than kept at 0.5.
         assert result["norm_uptime_score"].tolist() == pytest.approx([1.0, 0.985**6, 0.9**6])
         assert result["norm_success_rate"].tolist() == pytest.approx([1.0, 0.985**6, 0.9**6])
         assert result["norm_lat_lin_reg_coefficient"].tolist() == [0.2, 0.4, 0.6]
-        assert result["norm_stake_to_fees"].tolist() == [0.5, 0.5, 0.5]
+        assert result["norm_stake_to_fees"].isna().all()
 
     def test_normalize_uptime_and_success_rate_all_zero_scores_zero(self):
         """When every indexer is at 0 each scores 0, not full marks."""
@@ -1377,7 +1420,9 @@ class TestNormalizeMetrics:
             "norm_price_per_entity",
         ]
 
-        # Check for normalization results where input values are the same
+        # Check for normalization results where input values are the same. A stake of 1,000
+        # over the fee of about 933 that a base price of 1,000 gives is under the contract
+        # minimum stake-to-fees ratio, so each scores 0.
         for column in norm_columns:
             if column in [
                 "norm_stake_to_fees",
@@ -1674,8 +1719,8 @@ class TestSyncedIndexerPreference:
     def five_indexers(self):
         """Five indexers with distinct orgs/locations and descending scores.
 
-        Raw metrics are varied so normalisation produces different totals: A 0.73, B 0.60,
-        C 0.49, D 0.39, and E 0, the worst on every part of value.
+        Raw metrics are varied so normalisation produces different totals: A 0.50, B 0.41,
+        C 0.34, D 0.27, and E 0, the worst on both parts of value.
         """
         return pd.DataFrame(
             {
@@ -1691,7 +1736,9 @@ class TestSyncedIndexerPreference:
                     2.0,
                 ],
                 "% up_x": [100.0] * 5,
-                "stake_to_fees": [10.0, 9.5, 9.0, 8.5, 5.0],
+                # Ample stake for everyone, so each scores 1 on stake-to-fees.
+                "last_known_slashable_stake": [1e9] * 5,
+                "total_query_fees": [10.0] * 5,
                 "average_status": [1.0] * 5,
                 "base_price_per_epoch": [50, 55, 60, 65, 100],
                 "price_per_entity": [0.1, 0.11, 0.12, 0.13, 0.2],
@@ -1699,7 +1746,7 @@ class TestSyncedIndexerPreference:
         )
 
     def test_prefers_synced_over_higher_scored_unsynced(self, five_indexers):
-        """Synced indexer C (total 0.49) chosen over unsynced A (0.73)."""
+        """Synced indexer C (total 0.34) chosen over unsynced A (0.50)."""
         processor = IndexerSelector(
             history=five_indexers,
             deployment_id="hash1",
@@ -1801,7 +1848,8 @@ class TestSyncedIndexerPreference:
                     1,
                 ],
                 "% up_x": [10, 99, 99, 99, 99],
-                "stake_to_fees": [0.001, 1.0, 1.0, 1.0, 1.0],
+                "last_known_slashable_stake": [1_000.0, 1e9, 1e9, 1e9, 1e9],
+                "total_query_fees": [10.0] * 5,
                 "average_status": [0.1, 0.99, 0.99, 0.99, 0.99],
                 "base_price_per_epoch": [900, 100, 100, 100, 100],
                 "price_per_entity": [9.0, 0.1, 0.1, 0.1, 0.1],
@@ -1820,7 +1868,7 @@ class TestSyncedIndexerPreference:
 
     def test_first_synced_preferred_regardless_of_score(self, five_indexers):
         """First synced pick ignores threshold to guarantee availability."""
-        # E is the worst on every part of value, so it totals 0, but it is the only synced
+        # E is the worst on both parts of value, so it totals 0, but it is the only synced
         # option and no synced indexer is in the group yet, so the add step picks it. The
         # replace step that follows is held back here, as the next test shows why.
         with patch.object(IndexerSelector, "_replace_underperforming_indexers"):
@@ -1847,7 +1895,7 @@ class TestSyncedIndexerPreference:
 
     def test_second_synced_below_threshold_not_preferred(self, five_indexers):
         """After first synced pick, threshold applies to subsequent ones."""
-        # Need 3 slots. C (0.49) and E (0) are synced. C takes the first
+        # Need 3 slots. C (0.34) and E (0) are synced. C takes the first
         # synced slot; E is below 60% of the best candidate's total, so it competes
         # on merit in the unsynced pool, losing to A and B.
         processor = IndexerSelector(

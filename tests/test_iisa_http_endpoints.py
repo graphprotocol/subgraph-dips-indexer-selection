@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -375,7 +376,8 @@ def mock_history_df():
             "indexer": ["0xabc", "0xxyz", "0x123"],  # lowercase for case-insensitive matching
             "url": ["https://a.com/", "https://b.com/", "https://c.com/"],
             "norm_lat_lin_reg_coefficient": [0.8, 0.9, 0.6],
-            "norm_stake_to_fees": [0.5, 0.8, 0.65],
+            "last_known_slashable_stake": [1_000_000.0, 3_000_000.0, 2_000_000.0],
+            "total_query_fees": [10.0, 10.0, 10.0],
             "% up_x": [99.0, 97.0, 100.0],
             "average_status": [0.99, 0.97, 1.0],
             "dips_info_available": [True, True, False],
@@ -1294,8 +1296,10 @@ class TestScoresWeightedEndpoint:
                     "indexer": ["0xabc", "0xxyz", "0x123"],
                     "url": ["https://a.example/", "https://b.example/", "https://c.example/"],
                     "norm_lat_lin_reg_coefficient": [0.8, 0.6, 0.4],
-                    "norm_stake_to_fees": [0.5, 0.65, 0.3],
+                    "last_known_slashable_stake": [20_000.0, 2_000_000.0, 500.0],
+                    "total_query_fees": [10.0, 10.0, 10.0],
                     # Pre-scaled copies the selector must ignore in favour of the raw values.
+                    "norm_stake_to_fees": [0.5, 0.65, 0.3],
                     "norm_uptime_score": [0.9, 0.95, 0.1],
                     "norm_success_rate": [0.85, 0.9, 0.1],
                     "% up_x": [98.5, 100.0, 90.0],
@@ -1332,34 +1336,49 @@ class TestScoresWeightedEndpoint:
         # An indexer is scored per chain only, so no total sits beside its chains.
         assert {key for entry in body["scores"] for key in entry} == {"indexer", "chains"}
 
-        # Each chain is scored against the indexers that support it and priced it, prices in.
-        # No chain has freshness checks, so freshness is left out of each chain's score.
-        # Latency and stake_to_fees arrive pre-scaled and are kept; 98.5% uptime and success
-        # each score their own share to the 6th power.
+        # Each chain is scored against the indexers that support it and priced it, prices in,
+        # with freshness left out as no chain has checks. Latency arrives pre-scaled and is
+        # kept; 98.5% uptime and success each score their own share to the 6th power.
         shaped = 0.985**6
         quality = 0.2 * shaped + 0.8 * 0.8
+        # No request, so no ceiling: abc's 100, the highest base price on the chain, stands in.
+        fees = 10.0 + 100 * 28 / 30
+        stake_to_fees = math.log(20_000 / fees / 10) / math.log(2_000_000 / fees / 10)
         abc = entries_by_id["0xabc"]
         assert set(abc["chains"]) == {"arbitrum-one", "base"}
         arbitrum = abc["chains"]["arbitrum-one"]
         assert arbitrum["components"]["latency"] == pytest.approx(0.8)
-        assert arbitrum["components"]["stake_to_fees"] == pytest.approx(0.5)
+        assert arbitrum["components"]["stake_to_fees"] == pytest.approx(stake_to_fees)
         assert arbitrum["components"]["uptime"] == pytest.approx(shaped)
         assert arbitrum["components"]["success_rate"] == pytest.approx(shaped)
         assert arbitrum["components"]["base_price"] == pytest.approx(0.0)
         assert arbitrum["components"]["price_per_entity"] == pytest.approx(0.0)
         assert "freshness" not in arbitrum["components"]
+        # abc is the dearest on both prices, so its value, and with it its total, is 0.
         assert arbitrum["factors"] == pytest.approx(
-            {"uptime": shaped, "freshness": 1.0, "quality": quality, "value": 0.45 * 0.5}
+            {
+                "uptime": shaped,
+                "freshness": 1.0,
+                "quality": quality,
+                "value": 0.0,
+                "stake_to_fees": stake_to_fees,
+            }
         )
-        assert arbitrum["weighted_score"] == pytest.approx(shaped * quality * 0.45 * 0.5)
+        assert arbitrum["weighted_score"] == pytest.approx(0.0)
         # Uptime is scored on abc's own share, so it is the same on base, where abc is alone, as
         # on arbitrum-one beside xyz's 100%.
         assert abc["chains"]["base"]["components"]["uptime"] == pytest.approx(shaped)
 
         xyz = entries_by_id["0xxyz"]
         assert set(xyz["chains"]) == {"arbitrum-one"}
-        assert xyz["chains"]["arbitrum-one"]["components"]["base_price"] == pytest.approx(0.5)
-        assert xyz["chains"]["arbitrum-one"]["components"]["price_per_entity"] == pytest.approx(0.5)
+        on_arbitrum = xyz["chains"]["arbitrum-one"]
+        assert on_arbitrum["components"]["base_price"] == pytest.approx(0.5)
+        assert on_arbitrum["components"]["price_per_entity"] == pytest.approx(0.5)
+        # xyz has the best stake-to-fees ratio there, and its total is the product of all 5.
+        assert on_arbitrum["factors"] == pytest.approx(
+            {"uptime": 1.0, "freshness": 1.0, "quality": 0.68, "value": 0.5, "stake_to_fees": 1.0}
+        )
+        assert on_arbitrum["weighted_score"] == pytest.approx(0.68 * 0.5)
 
         # 0x123 has priced no chain, so it is listed with no score.
         assert entries_by_id["0x123"]["chains"] == {}
@@ -3340,13 +3359,14 @@ class TestScoreBreakdown:
                 "factor_freshness": 1.0,
                 "factor_quality": 0.123456,
                 "factor_value": 1.0,
+                "factor_stake_to_fees": 1.0,
                 "weighted_score": 0.061728,
             }
         )
 
         assert _score_breakdown(row) == (
             0.0617,
-            {"uptime": 0.5, "freshness": 1.0, "quality": 0.123, "value": 1.0},
+            {"uptime": 0.5, "freshness": 1.0, "quality": 0.123, "value": 1.0, "stake_to_fees": 1.0},
             {"stake_to_fees": 1.0, "uptime": 0.5},
         )
 
@@ -3945,6 +3965,8 @@ class TestScoreHelpers:
                 "indexer": ["0xa", "0xb"],
                 "% up_x": [100.0, 98.5],
                 "latency_ms": [100.0, 200.0],
+                "last_known_slashable_stake": [100_000.0, 50_000.0],
+                "total_query_fees": [10.0, 10.0],
                 "dips_min_grt_per_30_days": ['{"base": "40"}', '{"base": "60"}'],
             }
         )
@@ -3952,7 +3974,7 @@ class TestScoreHelpers:
         with caplog.at_level(logging.WARNING):
             scores = _chain_scores(history, ["base"])
 
-        assert "base_price" in scores["0xa"]["base"].components
+        assert {"base_price", "stake_to_fees"} <= set(scores["0xa"]["base"].components)
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     def test_chain_scores_skip_indexers_that_have_not_priced_the_chain(self):

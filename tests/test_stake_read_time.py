@@ -56,7 +56,13 @@ def _record(indexer: str, stake: float, fees: float, read_at: Optional[str], **e
     }
 
 
-STAKE = {A: (1_000.0, 10.0), B: (2_000.0, 10.0), C: (3_000.0, 0.0), D: (4_000.0, 10.0)}
+# Enough stake that each has its own stake-to-fees score above 0, so a change would show.
+STAKE = {
+    A: (1_000_000.0, 10.0),
+    B: (2_000_000.0, 10.0),
+    C: (3_000_000.0, 0.0),
+    D: (4_000_000.0, 10.0),
+}
 
 
 def _snapshot(read_at: Optional[str]) -> list[dict]:
@@ -207,6 +213,7 @@ class TestReusedStakeScoresAsOnTheDayItWasRead:
 
         columns = ["norm_stake_to_fees", "weighted_score"]
         expected = _scored(on_the_day, fees).loc[[A, B, C, D], columns].to_numpy()
+        assert (expected > 0).all() and len(set(expected[:, 0])) == 4
         assert _scored(reused, fees).loc[[A, B, C, D], columns].to_numpy().tolist() == (
             expected.tolist()
         )

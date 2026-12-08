@@ -387,23 +387,13 @@ SCORE_READS: list[tuple[str, str, Optional[dict[str, Any]]]] = [
     ("GET", "/scores", None),
     ("GET", "/scores/weighted", None),
 ]
-# With DIPs fees in the request, selection recomputes stake to fees from stake and query fees,
-# and text, a list or an object in either answers 500. How to score an unreadable stake needs
-# a decision (see test_selection_survives_unreadable_stake_or_query_fees), so these are xfail.
-UNREADABLE_FEES_OR_STAKE = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="unreadable stake or query fees need a decision"
-)
 
 
 def _unusual_push_cases() -> Iterator[Any]:
     for column in SCORE_RECORDS[0]:
         yield pytest.param(column, ABSENT, id=f"{column}-absent")
         for value in UNUSUAL_VALUES:
-            known_gap = column in ("total_query_fees", "last_known_slashable_stake") and (
-                isinstance(value, (str, dict))
-            )
-            marks = [UNREADABLE_FEES_OR_STAKE] if known_gap else []
-            yield pytest.param(column, value, id=f"{column}-{value!r}", marks=marks)
+            yield pytest.param(column, value, id=f"{column}-{value!r}")
 
 
 @pytest.fixture(scope="module")

@@ -1,17 +1,18 @@
 """Guard the README's score table against the code.
 
-The README documents, for human readers, how each signal feeds the total: uptime and freshness
-are factors on their own, and quality and value are weighted averages of their signals. Those
-weights are tuning knobs that live in ``QUALITY_WEIGHTS`` and ``VALUE_WEIGHTS`` in
-``src/iisa/indexer_selection.py``. This test parses the table out of the README and asserts it
-matches the code, so the documentation cannot silently go stale when a weight is retuned.
+The README documents, for human readers, how each signal feeds the total: uptime, freshness
+and stake-to-fees are factors on their own, and quality and value are weighted averages of
+their signals. Those weights are tuning knobs that live in ``QUALITY_WEIGHTS`` and
+``VALUE_WEIGHTS`` in ``src/iisa/indexer_selection.py``, beside ``SCORE_FACTORS``, the
+factors. This test parses the table out of the README and asserts it matches the code, so the
+documentation cannot silently go stale when a weight is retuned or a factor is added.
 """
 
 import math
 import re
 from pathlib import Path
 
-from iisa.indexer_selection import QUALITY_WEIGHTS, VALUE_WEIGHTS
+from iisa.indexer_selection import QUALITY_WEIGHTS, SCORE_FACTORS, VALUE_WEIGHTS
 
 README = Path(__file__).resolve().parents[1] / "README.md"
 
@@ -22,17 +23,27 @@ LABEL_TO_KEY = {
     "Freshness": "freshness",
     "Success rate": "success_rate",
     "Latency": "lat_lin_reg_coefficient",
-    "Economic security (stake-to-fees)": "stake_to_fees",
     "Price (per 30 days)": "base_price_per_epoch",
     "Price (per billion entities)": "price_per_entity",
+    "Stake-to-fees ratio": "stake_to_fees",
 }
 
-# What the code says, by factor: uptime and freshness are whole factors, a weight of 1.
+# What the code says, by factor: uptime, freshness and stake-to-fees are whole factors, a
+# weight of 1.
 EXPECTED = {
     "Uptime": {"uptime_score": 1.0},
     "Freshness": {"freshness": 1.0},
     "Quality": dict(QUALITY_WEIGHTS),
     "Value": dict(VALUE_WEIGHTS),
+    "Stake-to-fees": {"stake_to_fees": 1.0},
+}
+# The code's name for each factor the table names.
+FACTOR_NAMES = {
+    "Uptime": "uptime",
+    "Freshness": "freshness",
+    "Quality": "quality",
+    "Value": "value",
+    "Stake-to-fees": "stake_to_fees",
 }
 
 
@@ -79,6 +90,10 @@ def test_readme_score_table_matches_code() -> None:
         factor: {LABEL_TO_KEY[label]: weight for label, weight in signals.items()}
         for factor, signals in table.items()
     }
+    assert tuple(FACTOR_NAMES.get(factor, factor) for factor in table) == SCORE_FACTORS, (
+        "README score table's factors, in order, differ from SCORE_FACTORS in "
+        "src/iisa/indexer_selection.py."
+    )
     shape = {factor: set(weights) for factor, weights in documented.items()}
     assert shape == {factor: set(weights) for factor, weights in EXPECTED.items()}, (
         "README score table's factors or signals differ from the code "
