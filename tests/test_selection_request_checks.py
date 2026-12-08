@@ -44,7 +44,7 @@ def _score_record(indexer: str) -> dict:
         "success_rate": 0.98,
         "stake_to_fees": 1_500.0,
         "total_query_fees": 2_000.0,
-        "last_known_slashable_stake": 3_000_000.0,
+        "last_known_slashable_stake": 3_000_000e18,
         "norm_uptime_score": 0.9,
         "norm_success_rate": 0.85,
         "org": f"Hosting {indexer[2:4]}",
@@ -276,10 +276,8 @@ def test_an_oversized_field_is_refused(fields, location):
 
 
 # --- The size of a refusal ------------------------------------------------------------------
-#
-# A body well under the size limit could still hold thousands of bad values, and each used to
-# be its own error, echoed back in full. Building and sending them all took far more memory and
-# time than the body itself, on the same thread that answers every other request.
+# A body under the size limit could hold thousands of bad values, each once its own error echoed
+# back in full, which took far more memory and time than the body, on the thread all requests use.
 
 HOSTILE_BODIES = [
     pytest.param(
@@ -304,7 +302,6 @@ def test_a_hostile_body_gets_a_short_refusal(fields):
 
 
 # --- The size of the whole body -------------------------------------------------------------
-#
 # The checks above run only once the whole body has been read and parsed, which for a huge body
 # could use up the service's memory first. So the body itself has a limit.
 

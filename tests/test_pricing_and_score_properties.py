@@ -420,7 +420,7 @@ RAW_METRICS = {
     SEL_LATENCY_CI: st.floats(min_value=0, max_value=5),
     "% up_x": st.floats(min_value=0, max_value=100),
     "average_status": st.floats(min_value=0, max_value=1),
-    "last_known_slashable_stake": st.floats(min_value=0, max_value=1e9),
+    "last_known_slashable_stake": st.floats(min_value=0, max_value=1e27),
     "total_query_fees": st.floats(min_value=0, max_value=1e6),
     "base_price_per_epoch": st.floats(min_value=0, max_value=1e6),
     "price_per_entity": st.floats(min_value=0, max_value=1e6),
@@ -515,10 +515,11 @@ def test_an_unreadable_value_scores_0_and_leaves_other_scores_unchanged(
 
 def _stake_scores(stake: list[Any]) -> np.ndarray:
     """The stake-to-fees scores of indexers that each have 10 of query fees, under a ceiling
-    of 30."""
+    of 30. Stake is given in GRT and held in wei, as the score job pushes it."""
     names = INDEXER_IDS[: len(stake)]
     table = pd.DataFrame({"indexer": names, "total_query_fees": [10.0] * len(stake)})
-    table["last_known_slashable_stake"] = pd.Series(stake, dtype=object)
+    in_wei = [value * 1e18 if isinstance(value, float) else value for value in stake]
+    table["last_known_slashable_stake"] = pd.Series(in_wei, dtype=object)
     return _normalize_metrics(table, price_ceiling=30.0)["norm_stake_to_fees"].to_numpy(float)
 
 
@@ -591,6 +592,8 @@ SELECTION_METRICS = {
     column: RAW_METRICS[column] for column in [SEL_LATENCY_CI, "% up_x", "average_status"]
 }
 FEE_INPUTS = st.one_of(st.floats(min_value=0, max_value=1e6), any_floats, st.none())
+# Stake is pushed in wei, 10^18 to 1 GRT, so a plausible stake is far larger than a fee.
+STAKE_INPUTS = st.one_of(st.floats(min_value=0, max_value=1e27), any_floats, st.none())
 
 
 def _some_of(draw: st.DrawFn, ids: list[str], max_size: int) -> list[str]:
@@ -610,12 +613,13 @@ def selection_cases(
     ids = [row["indexer"] for row in rows]
     metrics = draw(metric_columns(len(rows), SELECTION_METRICS))
     fee_values = metric_values(FEE_INPUTS) if text_in_fees else FEE_INPUTS
+    stake_values = metric_values(STAKE_INPUTS) if text_in_fees else STAKE_INPUTS
     for position, row in enumerate(rows):
         org = draw(st.sampled_from(["org-a", "org-b", "org-c"]))
         row.update({column: values[position] for column, values in metrics.items()})
         row.update(org=org, destination_loc=draw(st.sampled_from(["1,1", "2,2", "3,3"])))
         row["total_query_fees"] = draw(fee_values)
-        row["last_known_slashable_stake"] = draw(fee_values)
+        row["last_known_slashable_stake"] = draw(stake_values)
 
     cap = _caps(draw, [t.price for t in truths.values() if t.price is not None])
     entity_cap = _caps(
@@ -675,9 +679,9 @@ def _example_row(indexer: str, org: str, **overrides: Any) -> dict[str, Any]:
         SEL_LATENCY_CI: 1.0,
         "% up_x": 99.0,
         "average_status": 0.99,
-        "stake_to_fees": 10.0,
+        "stake_to_fees": 10e18,
         "total_query_fees": 1.0,
-        "last_known_slashable_stake": 10.0,
+        "last_known_slashable_stake": 10e18,
     }
     return {**row, **overrides}
 

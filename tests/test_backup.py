@@ -460,7 +460,7 @@ def _scores_file() -> bytes:
             "success_rate": 0.99,
             "stake_to_fees": 10_000_000.0,
             "total_query_fees": 10.0,
-            "last_known_slashable_stake": 100_000_000.0,
+            "last_known_slashable_stake": 100_000_000e18,
             "org": f"org-{indexer[2:4]}",
             "dst_lat": int(indexer[2:4], 16) / 4,
             "dst_lon": 4.9,

@@ -376,7 +376,7 @@ def mock_history_df():
             "indexer": ["0xabc", "0xxyz", "0x123"],  # lowercase for case-insensitive matching
             "url": ["https://a.com/", "https://b.com/", "https://c.com/"],
             "norm_lat_lin_reg_coefficient": [0.8, 0.9, 0.6],
-            "last_known_slashable_stake": [1_000_000.0, 3_000_000.0, 2_000_000.0],
+            "last_known_slashable_stake": [1_000_000e18, 3_000_000e18, 2_000_000e18],
             "total_query_fees": [10.0, 10.0, 10.0],
             "% up_x": [99.0, 97.0, 100.0],
             "average_status": [0.99, 0.97, 1.0],
@@ -1296,7 +1296,7 @@ class TestScoresWeightedEndpoint:
                     "indexer": ["0xabc", "0xxyz", "0x123"],
                     "url": ["https://a.example/", "https://b.example/", "https://c.example/"],
                     "norm_lat_lin_reg_coefficient": [0.8, 0.6, 0.4],
-                    "last_known_slashable_stake": [20_000.0, 2_000_000.0, 500.0],
+                    "last_known_slashable_stake": [20_000e18, 2_000_000e18, 500e18],
                     "total_query_fees": [10.0, 10.0, 10.0],
                     # Pre-scaled copies the selector must ignore in favour of the raw values.
                     "norm_stake_to_fees": [0.5, 0.65, 0.3],
@@ -3965,7 +3965,7 @@ class TestScoreHelpers:
                 "indexer": ["0xa", "0xb"],
                 "% up_x": [100.0, 98.5],
                 "latency_ms": [100.0, 200.0],
-                "last_known_slashable_stake": [100_000.0, 50_000.0],
+                "last_known_slashable_stake": [100_000e18, 50_000e18],
                 "total_query_fees": [10.0, 10.0],
                 "dips_min_grt_per_30_days": ['{"base": "40"}', '{"base": "60"}'],
             }

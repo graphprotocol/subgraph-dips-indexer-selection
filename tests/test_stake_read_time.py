@@ -58,10 +58,10 @@ def _record(indexer: str, stake: float, fees: float, read_at: Optional[str], **e
 
 # Enough stake that each has its own stake-to-fees score above 0, so a change would show.
 STAKE = {
-    A: (1_000_000.0, 10.0),
-    B: (2_000_000.0, 10.0),
-    C: (3_000_000.0, 0.0),
-    D: (4_000_000.0, 10.0),
+    A: (1_000_000e18, 10.0),
+    B: (2_000_000e18, 10.0),
+    C: (3_000_000e18, 0.0),
+    D: (4_000_000e18, 10.0),
 }
 
 

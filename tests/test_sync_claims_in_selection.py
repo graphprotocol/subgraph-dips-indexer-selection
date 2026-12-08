@@ -39,7 +39,7 @@ def _score_record(indexer: str, quality: float) -> dict:
         "success_rate": quality,
         "stake_to_fees": 1_500.0,
         "total_query_fees": 2_000.0,
-        "last_known_slashable_stake": 3_000_000.0,
+        "last_known_slashable_stake": 3_000_000e18,
         "norm_uptime_score": quality,
         "norm_success_rate": quality,
         "org": f"Hosting {indexer[2:4]}",

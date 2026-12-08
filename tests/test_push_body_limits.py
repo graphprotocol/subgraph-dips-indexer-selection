@@ -304,7 +304,7 @@ def _score_record(n: int, chains: list[str]) -> dict:
         "queries_by_chain": {chain: rng.randrange(10_000_000) for chain in chains},
         "stake_to_fees": rng.uniform(0, 1e6),
         "total_query_fees": rng.uniform(0, 1e5),
-        "last_known_slashable_stake": rng.uniform(1e5, 1e8),
+        "last_known_slashable_stake": rng.uniform(1e23, 1e26),
         "stake_read_at": datetime.now(timezone.utc).isoformat(),
         "org": "Some Hosting Provider GmbH",
         "dst_lat": rng.uniform(-90, 90),

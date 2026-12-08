@@ -92,6 +92,10 @@ VALUE_WEIGHTS: Mapping[str, float] = MappingProxyType(
 # the contract on chain and supply it with the scores.
 CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO = 10
 
+# The score job pushes stake in wei, 10^18 to 1 GRT, beside fees in GRT. The selector reads
+# stake in GRT, so that a stake-to-fees ratio is of GRT to GRT.
+WEI_PER_GRT = 10**18
+
 # Fees in a stake-to-fees ratio cover the 28 days the score job sums query fees over, while
 # prices are quoted per 30 days, so a price counts for 28/30 of itself among the fees.
 QUERY_FEE_WINDOW_DAYS = 28
@@ -1186,14 +1190,15 @@ def _score_stake_to_fees(
 
 
 def _stake_readings(merged: pd.DataFrame) -> pd.Series:
-    """Each row's stake as a number, NaN where the scores hold no reading of it: the value is
-    absent, is not a finite number, or is a 0 the score job never read. The job gives every
-    stake it reads a read time, and its fallback run, which reads none, sends 0 without one.
-    Scores from before read times have no such column, so a 0 in them counts as a reading.
+    """Each row's stake in GRT, from the wei the score job pushes, NaN where the scores hold no
+    reading of it: the value is absent, is not a finite number, or is a 0 the job never read.
+    The job gives every stake it reads a read time, and its fallback run, which reads none,
+    sends 0 without one. Scores from before read times have no such column, so a 0 in them
+    counts as a reading.
     """
     if LAST_KNOWN_SLASHABLE_STAKE not in merged.columns:
         return pd.Series(np.nan, index=merged.index)
-    stake = _as_numbers(merged[LAST_KNOWN_SLASHABLE_STAKE])
+    stake = _as_numbers(merged[LAST_KNOWN_SLASHABLE_STAKE]) / WEI_PER_GRT
     stake = stake.where(np.isfinite(stake))
     if STAKE_READ_AT in merged.columns:
         stake = stake.mask((stake == 0) & merged[STAKE_READ_AT].isna())

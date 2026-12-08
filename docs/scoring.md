@@ -84,7 +84,7 @@ $$
 \text{stake-to-fees ratio} = \frac{\text{stake}}{\text{28-day query fees} + \text{DIPs fees held} + \text{this agreement's fee}}
 $$
 
-Stake is the indexer's slashable stake, as the score job last read it. The 28-day query fees are what the indexer earned for queries over the score job's window. They come from our own gateways' query log, so fees paid by a gateway that does not write to it are not counted. DIPs fees held are what the indexer already earns from its other agreements, in GRT per 28 days, which dipper sends with the request as `optimistic_dips_fees`; an indexer the request does not name holds 0.
+Stake is the indexer's slashable stake, as the score job last read it. The score job pushes it in wei, of which 10^18 make 1 GRT, and the service reads it in GRT, as every fee in the ratio is in GRT. The 28-day query fees are what the indexer earned for queries over the score job's window. They come from our own gateways' query log, so fees paid by a gateway that does not write to it are not counted. DIPs fees held are what the indexer already earns from its other agreements, in GRT per 28 days, which dipper sends with the request as `optimistic_dips_fees`; an indexer the request does not name holds 0.
 
 This agreement's fee is what the agreement being placed would pay over 28 days at the most the payer will pay, the request's base price ceiling:
 

@@ -37,14 +37,22 @@ CEILING = 300.0
 FEE = 280.0
 NAMES = "ABCDEFGH"
 STAKE_TO_FEES = "norm_stake_to_fees"
+# The score job pushes stake in wei, 10^18 to 1 GRT, and fees in GRT.
+WEI = 10**18
+
+
+def _in_wei(grt: Any) -> Any:
+    """A stake of so many GRT as the score job pushes it; what is not a number stays as it is."""
+    return grt * WEI if isinstance(grt, (int, float)) else grt
 
 
 def _table(stake: list[Any], query_fees: list[Any], **columns: Any) -> pd.DataFrame:
-    """1 row per indexer, named A, B, C and so on, with its stake and 28-day query fees."""
+    """1 row per indexer, named A, B, C and so on, with its 28-day query fees and its stake,
+    which is given in GRT and held in wei, as the score job pushes it."""
     table = pd.DataFrame(
         {"indexer": list(NAMES[: len(stake)]), "total_query_fees": query_fees, **columns}
     )
-    table["last_known_slashable_stake"] = pd.Series(stake, dtype=object)
+    table["last_known_slashable_stake"] = pd.Series([_in_wei(s) for s in stake], dtype=object)
     return table
 
 
@@ -107,6 +115,40 @@ class TestTheFormula:
             _scores(_table([8_000.0, 5_000.0], [720.0, 720.0]))
 
         assert len(_stake_messages(caplog)) == 1
+
+
+class TestStakeIsPushedInWei:
+    """The score job pushes stake in wei, 10^18 to 1 GRT, beside fees in GRT. The ratio is of
+    GRT to GRT, so it can be held against the contract minimum stake-to-fees ratio."""
+
+    def test_a_mainnet_indexers_ratio_is_about_141(self):
+        """A is a real row: 280,814 GRT of stake over 1,991 GRT of query fees, and no other
+        fees. B has 100 times the stake, so its ratio is the best, 100 times A's."""
+        table = pd.DataFrame(
+            {
+                "indexer": ["A", "B"],
+                "total_query_fees": [1991.0860069795, 1991.0860069795],
+                "last_known_slashable_stake": [2.808143428e23, 2.808143428e25],
+            }
+        )
+        ratio = 280_814.3428 / 1991.0860069795
+
+        a, b = _scores(table, price_ceiling=0.0)
+
+        assert ratio == pytest.approx(141.04, abs=0.01)
+        assert b == 1.0
+        assert a == pytest.approx(math.log(ratio / 10) / math.log(100 * ratio / 10))
+
+    def test_5_grt_of_stake_over_1_grt_of_fees_is_under_the_minimum(self):
+        table = pd.DataFrame(
+            {
+                "indexer": ["A", "B"],
+                "total_query_fees": [1.0, 1.0],
+                "last_known_slashable_stake": [5e18, 1e24],
+            }
+        )
+
+        assert _scores(table, price_ceiling=0.0) == [0.0, 1.0]
 
 
 class TestFeesCounted:
@@ -241,7 +283,7 @@ class TestMissingStake:
             {
                 "indexer": [*names, "Z"],
                 "total_query_fees": 720.0,
-                "last_known_slashable_stake": [None] * count + [1_000_000.0],
+                "last_known_slashable_stake": [None] * count + [1_000_000 * WEI],
             }
         )
 
@@ -385,7 +427,8 @@ READ_AT = "2026-12-01T09:00:00Z"
 
 def _pushed(indexer: str, stake: Optional[float], fees: Optional[float], **changes: Any) -> dict:
     """1 indexer as the score job pushes it, priced at 150 on 2 chains, with an operator and a
-    place of its own."""
+    place of its own. Its stake is given in GRT and pushed in wei."""
+    in_wei = _in_wei(stake)
     record = {
         "indexer": indexer,
         "url": f"https://{indexer[2:8]}.example/",
@@ -395,9 +438,9 @@ def _pushed(indexer: str, stake: Optional[float], fees: Optional[float], **chang
         "latency_ms": 120.0,
         "uptime_score": 0.99,
         "success_rate": 0.98,
-        "stake_to_fees": stake / fees if stake and fees else None,
+        "stake_to_fees": in_wei / fees if stake and fees else None,
         "total_query_fees": fees,
-        "last_known_slashable_stake": stake,
+        "last_known_slashable_stake": in_wei,
         "stake_read_at": None if stake is None else READ_AT,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
@@ -585,6 +628,32 @@ class TestTheScoreEndpoints:
         assert entry["weighted_score"] > 0
         (warning,) = _left_out_warnings(caplog)
         assert CHAIN in warning and OTHER_CHAIN in warning
+
+
+def test_wei_stakes_pushed_to_the_service_are_scored_in_grt(load):
+    """Through POST /scores, as the score job sends them: A's stake and query fees are a real
+    mainnet row, and B's are the largest of each seen there. Every base price is 150, so this
+    agreement's fee on the score endpoints is 140."""
+    client = load(MEASURED)
+    pushed = [
+        {
+            **MEASURED[0],
+            "last_known_slashable_stake": 2.808143428e23,
+            "total_query_fees": 1991.0860069795,
+        },
+        {**MEASURED[1], "last_known_slashable_stake": 1.54e26, "total_query_fees": 214_197.0},
+    ]
+
+    reply = client.post("/scores", json=pushed)
+
+    assert reply.status_code == 200, reply.text
+    ratio_of_a = 280_814.3428 / (1991.0860069795 + 140)
+    best = 154_000_000 / (214_197 + 140)
+    entries = _chain_entries(client)
+    assert entries[B]["components"]["stake_to_fees"] == 1.0
+    assert entries[A]["components"]["stake_to_fees"] == pytest.approx(
+        math.log(ratio_of_a / 10) / math.log(best / 10)
+    )
 
 
 class TestHealth:
