@@ -1275,7 +1275,7 @@ class TestNormalizeMetrics:
                     12.121212,
                 ],
                 "% up_x": [0, 10, 50, 75.7575, 99.9],
-                # Over the fee of about 933 that the highest base price gives, the last 3 are
+                # Over the fee of 280 that the middle base price of 300 gives, the last 3 are
                 # above the contract minimum stake-to-fees ratio of 10.
                 "last_known_slashable_stake": [-5.15e18, 0, 11_250e18, 30_000e18, 1_200_000e18],
                 "average_status": [0, 1, 50, 75.7575, 99.9],

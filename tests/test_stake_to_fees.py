@@ -27,6 +27,7 @@ from iisa.indexer_selection import (
     DeploymentId,
     IndexerId,
     IndexerSelector,
+    _ceiling_stand_in,
     _normalize_metrics,
     _score_factors,
 )
@@ -366,23 +367,60 @@ def _whole(scored: pd.DataFrame) -> pd.DataFrame:
 
 
 class TestNoCeiling:
-    """Without the payer's ceiling, this agreement's fee is worked out from the highest base
-    price among the indexers that set the scale."""
+    """Without the payer's ceiling, this agreement's fee is worked out from the middle base
+    price among the indexers that set the scale, the lower of the 2 middle ones when their
+    count is even."""
 
     @staticmethod
-    def _priced() -> pd.DataFrame:
+    def _priced(price_of_b: float = 300.0) -> pd.DataFrame:
         return _table(
             [100_000.0, 400_000.0, 1_000_000.0],
             [720.0, 720.0, 720.0],
-            base_price_per_epoch=[150.0, 300.0, 240.0],
+            base_price_per_epoch=[150.0, price_of_b, 240.0],
         )
 
-    def test_the_highest_base_price_stands_in_for_the_ceiling(self):
-        assert _scores(self._priced(), price_ceiling=None) == _scores(self._priced())
+    @pytest.mark.parametrize(
+        ("prices", "stand_in"),
+        [
+            ([240.0], 240.0),
+            ([240.0, 150.0], 150.0),
+            ([150.0, 1e9, 240.0], 240.0),
+            ([10.0, 40.0, 30.0, 20.0], 20.0),
+            ([], 0.0),
+        ],
+        ids=["1", "2", "3", "4", "none"],
+    )
+    def test_the_stand_in_is_the_middle_price_or_the_lower_of_the_2_middle_ones(
+        self, prices, stand_in
+    ):
+        assert _ceiling_stand_in(pd.Series(prices, dtype=float)) == stand_in
 
-    def test_only_the_indexers_that_set_the_scale_count(self):
-        """B can't be picked, so C's 240 stands in: a fee of 224 on top of each one's 720."""
+    def test_the_middle_base_price_stands_in_for_the_ceiling(self):
+        scores = _scores(self._priced(), price_ceiling=None)
+
+        assert scores == _scores(self._priced(), price_ceiling=240.0)
+        assert scores != _scores(self._priced())
+
+    def test_1_extreme_quote_among_3_moves_nobodys_score(self):
+        """Whether B asks 300 or 1,000,000,000, the middle price is C's 240."""
+        extreme = _scores(self._priced(price_of_b=1e9), price_ceiling=None)
+
+        assert extreme == _scores(self._priced(), price_ceiling=None)
+
+    def test_with_2_prices_the_lower_stands_in(self):
+        """B can't be picked, so its price doesn't count. Of A's 150 and C's 240 the lower
+        stands in: a fee of 140 on top of each one's 720."""
         sets_scale = pd.Series([True, False, True])
+
+        a, _, c = _scores(self._priced(), price_ceiling=None, scale_rows=sets_scale)
+
+        best = 1_000_000 / 860
+        assert c == 1.0
+        assert a == pytest.approx(math.log(100_000 / 860 / 10) / math.log(best / 10))
+
+    def test_with_1_price_it_stands_in(self):
+        """Only C sets the scale, so its 240 stands in: a fee of 224 on top of each one's 720."""
+        sets_scale = pd.Series([False, False, True])
 
         a, _, c = _scores(self._priced(), price_ceiling=None, scale_rows=sets_scale)
 
@@ -573,7 +611,7 @@ class TestASelection:
 
 class TestTheScoreEndpoints:
     def test_each_chain_entry_has_stake_to_fees_as_a_factor(self, load):
-        """No ceiling here, so each chain's highest base price, 150, stands in for it."""
+        """No ceiling here, so the base price every indexer asks, 150, stands in for it."""
         entries = _chain_entries(load(MEASURED))
 
         best = 1_000_000 / 860

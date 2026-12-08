@@ -367,7 +367,7 @@ class IndexerSelector:
             return
         logger.warning(
             "deployment=%s the selection request has no base price ceiling, so this agreement's "
-            "fee in its stake-to-fees scores is worked out from the highest base price among "
+            "fee in its stake-to-fees scores is worked out from the middle base price among "
             "the candidates instead of from what the payer will pay. Logged at most once every "
             "%d minutes, with %d held back since the last",
             self.deployment_id,
@@ -1238,8 +1238,8 @@ def _agreement_fee(
 ) -> float:
     """This agreement's fee: what the agreement being filled pays over the 28 days fees are
     counted for, at the payer's base price ceiling, which is quoted per 30 days. It is the same
-    for every candidate, so no candidate's own price moves its score. A request without a
-    ceiling takes a stand-in from the prices of the rows that set the scale.
+    for every candidate, so with a ceiling no candidate's own price moves its score. A request
+    without one takes a stand-in from the prices of the rows that set the scale.
     """
     ceiling = price_ceiling
     if ceiling is None:
@@ -1257,14 +1257,14 @@ def _agreement_fee(
 
 
 def _ceiling_stand_in(base_prices: pd.Series) -> float:
-    """The price that stands in for the payer's base price ceiling when a request has none,
-    from the base prices of the rows that set the scale: the highest, as price scoring uses
-    too, or 0 with no price to go on. Which price should stand in is not settled yet: the
-    median is the alternative, a change to the last line.
+    """The price that stands in for the payer's base price ceiling when a request has none:
+    the middle base price among the rows that set the scale, the lower of the 2 middle ones
+    when their count is even, so that 1 extreme quote moves nobody's score. 0 with no price.
     """
     if base_prices.empty:
         return 0.0
-    return float(base_prices.max())
+    ranked = np.sort(base_prices.to_numpy(dtype=float))
+    return float(ranked[(len(ranked) - 1) // 2])
 
 
 def _fees_counted(

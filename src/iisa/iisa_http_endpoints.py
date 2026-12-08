@@ -452,7 +452,7 @@ class ChainScore(BaseModel):
     on a chain whose checks don't yet cover 7 days or have stopped counting; so is stake_to_fees
     when no indexer there has a stake reading. Scored against every indexer that supports the
     chain and has priced it, as selection does before it applies a request's budget, blocklist
-    and expected fees: with no budget, this agreement's fee comes from the chain's highest base
+    and expected fees: with no budget, this agreement's fee comes from the chain's middle base
     price. queries is the indexer's queries on the chain from the score job's queries_by_chain,
     null when the job sent none, so a reader can weigh its chain totals into 1 number.
     """

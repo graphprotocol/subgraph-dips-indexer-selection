@@ -92,7 +92,7 @@ $$
 \text{this agreement's fee} = \text{max\_grt\_per\_30\_days} \times \frac{28}{30}
 $$
 
-It is the same for every candidate, so a candidate's own asking price never enters the factor, and asking for less cannot raise an indexer's score here. An indexer already in this deployment's group may hold this agreement among its DIPs fees, so a member's fees are its query fees plus the larger of its DIPs fees held and this agreement's fee, which keeps the agreement from being counted twice. For everyone else this agreement's fee is added on top.
+It is the same for every candidate, so when the request sets a ceiling a candidate's own asking price never enters the factor, and asking for less cannot raise an indexer's score here. An indexer already in this deployment's group may hold this agreement among its DIPs fees, so a member's fees are its query fees plus the larger of its DIPs fees held and this agreement's fee, which keeps the agreement from being counted twice. For everyone else this agreement's fee is added on top.
 
 The ratio is scored on a log scale that runs from the contract minimum stake-to-fees ratio, $m$, up to the best ratio among the indexers the request can keep or pick:
 
@@ -112,7 +112,7 @@ held between 0 and 1. The contract minimum stake-to-fees ratio is 10. It is fixe
 
 An indexer the request cannot keep or pick, such as a blocked one, does not set the best ratio, and scores 1 if its own is higher. An indexer whose fees come to 0 has a ratio without limit and scores 1, and the best ratio for the others is then the highest ratio that has a limit. When even the best ratio is at or below the contract minimum stake-to-fees ratio, every candidate scores 0 on stake-to-fees and so totals 0, and the service logs a warning.
 
-A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request to take one from. The highest base price among the indexers that set the scale then stands in for the ceiling when this agreement's fee is worked out.
+A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request to take one from. The middle base price among the indexers that set the scale then stands in for the ceiling when this agreement's fee is worked out: the median, or the lower of the 2 middle prices when their count is even. A single extreme quote therefore moves nobody's score, though the price that stands in is then 1 candidate's own.
 
 The service takes the query fees to cover 28 days, the score job's default window. A job run over a different window, through its `NUM_DAYS` setting, would put query fees for that window beside the other 2 fees for 28 days.
 
