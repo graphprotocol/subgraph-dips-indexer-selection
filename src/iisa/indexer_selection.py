@@ -594,7 +594,7 @@ class IndexerSelector:
         # Otherwise 'False'
         return False
 
-    def _replace_underperforming_indexers(self):
+    def _replace_underperforming_indexers(self) -> None:
         """Replace indexers below MIN_INDEXER_SCORE with much better candidates.
         Only a poor performer (< MIN_INDEXER_SCORE) is swapped, and only for a
         candidate scoring at least REPLACEMENT_MARGIN higher, so adequate indexers
