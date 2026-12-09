@@ -76,13 +76,11 @@ def reusable_stake(reply: Any, now: datetime) -> pd.DataFrame:
 
 
 def leave_out_unread(merged: pd.DataFrame, lookup_started: datetime) -> pd.DataFrame:
-    """On a run that reused an earlier stake reading, leave out the indexers that have none.
-
-    A reading stamped before this run's lookup began can only be a reused one. An indexer with
-    no reading would then go out with stake missing beside indexers with real stake, and iisa
-    scores missing stake as the best: a rank nobody measured. So it waits for a run that reads
-    its stake. When no indexer has a reading, every row is kept, as stake is then missing for
-    all alike; and when the lookup worked, nothing was reused and every row is kept too.
+    """On a run that reused an earlier stake reading, one stamped before this run's lookup
+    began, leave out the indexers that have no reading. Sent with stake missing beside real
+    stake, one would score 0 on stake-to-fees in iisa and so total 0: a rank nobody measured.
+    So it waits for a run that reads its stake. Every row is kept when no indexer has a
+    reading, as iisa then leaves stake-to-fees out, and when the lookup worked.
     """
     if STAKE_READ_AT not in merged.columns:
         return merged

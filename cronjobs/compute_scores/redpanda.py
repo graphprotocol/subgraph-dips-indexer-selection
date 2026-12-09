@@ -344,7 +344,8 @@ def _count_partition_worker(args: tuple) -> tuple:
                 if len(dep_bytes) == 32 and len(idx_bytes) == 20:
                     counts[(dep_bytes, idx_bytes)] += 1
                     # 1 fee that is not finite swamps the total and negative ones can net it to
-                    # 0 or below; a NaN or 0 total reads in iisa as the best stake-to-fees.
+                    # 0 or below. iisa counts a NaN or negative total as no query fees, and too
+                    # low a total raises the indexer's stake-to-fees ratio.
                     fee = attempt.fee_grt
                     if isfinite(fee) and fee >= 0.0:
                         fees[idx_bytes] += fee
