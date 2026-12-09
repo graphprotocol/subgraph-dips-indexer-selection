@@ -1301,7 +1301,8 @@ def _agreement_fee(
         prices = pd.Series(dtype=float)
         if SEL_BASE_PRICE in merged.columns:
             prices = _as_numbers(merged.loc[sets_scale, SEL_BASE_PRICE])
-        ceiling = _ceiling_stand_in(prices[np.isfinite(prices) & (prices >= 0)])
+        prices = prices[np.isfinite(prices) & (prices >= 0)]
+        ceiling = _ceiling_stand_in(prices)
         logger.debug(
             "No base price ceiling to score stake-to-fees with, so this agreement's fee is "
             "worked out from a stand-in of %s GRT per 30 days, from %d base price(s)",

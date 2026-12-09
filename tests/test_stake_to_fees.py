@@ -472,6 +472,16 @@ class TestNoCeiling:
     ):
         assert _ceiling_stand_in(pd.Series(prices, dtype=float)) == stand_in
 
+    def test_the_debug_line_counts_only_the_prices_the_stand_in_used(self, caplog):
+        """B's price is unreadable and C's is below 0, so the stand-in comes from A's alone."""
+        table = self._priced(price_of_b=math.nan)
+        table.loc[2, "base_price_per_epoch"] = -1.0
+        caplog.set_level(logging.DEBUG, logger=indexer_selection.__name__)
+
+        _scores(table, price_ceiling=None)
+
+        assert any("from 1 base price(s)" in m for m in _stake_messages(caplog, logging.DEBUG))
+
     def test_the_middle_base_price_stands_in_for_the_ceiling(self):
         scores = _scores(self._priced(), price_ceiling=None)
 
