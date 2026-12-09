@@ -821,6 +821,11 @@ logger = logging.getLogger("iisa-service")
 # prober that is down or off would otherwise log 1 on every selection for up to 28 days.
 LAPSE_WARNING_INTERVAL_MINUTES = 10
 
+# A group kept above its target with nobody scored says so in a warning logged at most once in
+# this many minutes, since dipper asks again for each such deployment for as long as it lasts.
+UNRANKED_GROUP_WARNING_MINUTES = 10
+_UNRANKED_GROUP_WARNINGS = LogLimit(UNRANKED_GROUP_WARNING_MINUTES)
+
 
 class IISAState:
     """
@@ -2887,6 +2892,7 @@ def _prepare_selection(request: SelectionRequest) -> _Selection:
     filtered_out: dict[str, str] = {}
     filtered_history = _price_filtered_candidates(history, request, filtered_out)
     if filtered_history is None:
+        _warn_about_unranked_group(request)
         members = SelectionResponse(
             deployment_id=request.deployment_id,
             indexers=_build_selected_indexers(
@@ -2903,6 +2909,29 @@ def _prepare_selection(request: SelectionRequest) -> _Selection:
     stale = _stale_candidates(request, enriched_history)
     synced = _synced_indexers_for(request.deployment_id)
     return _Selection(request, enriched_history, synced, stale, dropped, filtered_out)
+
+
+def _warn_about_unranked_group(request: SelectionRequest) -> None:
+    """Warn, at most once in UNRANKED_GROUP_WARNING_MINUTES, that a selection with no candidate
+    to score answers with more members than it was asked for. Nobody was scored, so nothing
+    ranks the members, and the group stays whole as it does when the selector can't rank it.
+    """
+    members = request.existing_indexers or []
+    if len(members) <= request.num_candidates:
+        return
+    held_back = _UNRANKED_GROUP_WARNINGS.allow("no_candidates", _current_minute())
+    if held_back is None:
+        return
+    logger.warning(
+        "deployment=%s kept a group of %d above its target of %d: no candidate passed the price "
+        "checks, so no indexer was scored and trimming would cancel members at random. Logged "
+        "at most once every %d minutes, with %d held back since the last",
+        request.deployment_id,
+        len(members),
+        request.num_candidates,
+        UNRANKED_GROUP_WARNING_MINUTES,
+        held_back,
+    )
 
 
 def _selection_response(selection: _Selection, processor: IndexerSelector) -> SelectionResponse:

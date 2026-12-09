@@ -692,7 +692,7 @@ def _example_case(
     """A SelectionCase for hand-written examples. Rows named in unpriced have no usable price."""
     truths = {
         row["indexer"]: PriceTruth(
-            True,
+            bool(row["dips_info_available"]),
             True,
             None if row["indexer"] in unpriced else EXAMPLE_PRICE,
             EntityTruth(None, False),
@@ -798,13 +798,43 @@ def test_selection_never_returns_a_member_whose_own_prices_fail(case):
         existing_indexers=[FIRST, SECOND],
     )
 )
+# Nobody has DIPs info, so no candidate passes the price checks and no selector runs.
+@example(
+    case=_example_case(
+        [
+            _example_row(FIRST, "org-a", dips_info_available=False),
+            _example_row(SECOND, "org-b", dips_info_available=False),
+        ],
+        num_candidates=1,
+        existing_indexers=[FIRST, SECOND],
+    )
+)
 def test_selection_never_returns_more_than_asked_when_the_group_is_too_big(case):
     selected, selector = _select(case)
+    if selector is None:
+        # No candidate passed the price checks, so nobody was scored and the members that may
+        # stay are the answer, whole: nothing ranks them, so trimming would be at random.
+        assert selected == _members_that_may_stay(case)
+        return
     # A group with no member to rank it by is kept whole rather than trimmed at random, as a
     # member with no score row is never dropped (dipper would cancel its agreement).
-    if selector is not None and _no_member_ranked(selector):
+    if _no_member_ranked(selector):
         return
     assert len(selected) <= case.request.num_candidates
+
+
+def _members_that_may_stay(case: SelectionCase) -> list[str]:
+    """The request's members in its order, without those that must leave: the blocklisted, and
+    those whose own DIPs info fails a price rule."""
+    request = case.request
+    ceilings = (request.max_grt_per_30_days, request.max_grt_per_billion_entities_per_30_days)
+
+    def stays(member: str) -> bool:
+        truth = case.truths[member]
+        blocked = member in (request.blocklist or [])
+        return not blocked and (not truth.available or truth.passes(*ceilings))
+
+    return [member for member in request.existing_indexers or [] if stays(member)]
 
 
 def _no_member_ranked(selector: IndexerSelector) -> bool:

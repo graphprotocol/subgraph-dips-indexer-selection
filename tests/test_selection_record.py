@@ -24,6 +24,7 @@ from iisa import score_loader
 from iisa.freshness import Check, minute_index
 from iisa.iisa_http_endpoints import IISAState, Settings, app
 from iisa.indexer_selection import IndexerSelector
+from iisa.log_limit import LogLimit
 from iisa.selection_record import (
     LINE_LEAD_BYTES,
     LOG_PREFIX,
@@ -432,6 +433,28 @@ class TestPriceChecks:
         assert record["request"]["existing_indexers"] == [A]
         assert record["candidates"] == [] and record["filtered_out"] == []
         assert record["final_group"] == [] and record["steps"] == []
+
+    def test_a_group_over_its_target_stays_whole_when_nobody_can_be_scored(
+        self, load, select, caplog, monkeypatch
+    ):
+        """No indexer has DIPs info, so no candidate passes the price checks and nobody is
+        scored. With nothing to rank the 2 members by, both stay though 1 was asked for, since
+        trimming would cancel an agreement at random, and 1 warning covers both requests."""
+        # The limit on the warning is shared by the whole process, so give this test its own.
+        limit = LogLimit(endpoints.UNRANKED_GROUP_WARNING_MINUTES)
+        monkeypatch.setattr(endpoints, "_UNRANKED_GROUP_WARNINGS", limit)
+        load(*[_scores(indexer, 0.9, dips_info_available=False) for indexer in (A, B, C, D)])
+
+        with caplog.at_level(logging.WARNING):
+            record = select(num_candidates=1, existing_indexers=[A, B])
+            select(num_candidates=1, existing_indexers=[A, B])
+
+        assert record["outcome"] == "no_candidates"
+        assert record["final_group"] == [A, B]
+        messages = [entry.getMessage() for entry in caplog.records]
+        (warning,) = [message for message in messages if "above its target" in message]
+        assert "kept a group of 2 above its target of 1" in warning
+        assert "with 0 held back" in warning
 
 
 class TestMembers:
