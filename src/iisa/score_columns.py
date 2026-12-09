@@ -16,8 +16,8 @@ LATENCY_MS = "latency_ms"
 UPTIME_SCORE = "uptime_score"
 SUCCESS_RATE = "success_rate"
 # The job's own ratio of stake to query fees. Every push must still carry it, but the selector
-# no longer reads it: it works the stake-to-fees factor out from the 2 columns below, since the
-# fees it divides by depend on the request.
+# no longer reads it: it works the stake-to-fees factor out from counted stake and query fees,
+# below, since the fees it divides by depend on the request.
 STAKE_TO_FEES = "stake_to_fees"
 # Counted stake in wei: what the contract counts before an indexer collects fees, its own stake
 # provisioned to SubgraphService plus delegation up to the delegation ratio times that, less

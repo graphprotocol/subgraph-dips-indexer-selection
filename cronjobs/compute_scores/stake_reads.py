@@ -17,7 +17,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-# Counted stake in wei, as counted_stake reads it: own stake plus delegation the contract lets
+# Counted stake in wei, as read_counted_stake reads it: own stake plus delegation the contract lets
 # count, whether or not that delegation can be slashed.
 COUNTED_STAKE = "counted_stake"
 # Another name for counted stake. Pushes carry it too, for a service or reader not yet moved to
