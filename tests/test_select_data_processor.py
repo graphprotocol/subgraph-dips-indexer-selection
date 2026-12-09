@@ -894,7 +894,7 @@ class TestOptimisticDipsFees:
                 "indexer": ["A", "B", "C"],
                 "destination_loc": ["loc1", "loc2", "loc3"],
                 "org": ["org1", "org2", "org3"],
-                "last_known_slashable_stake": [10_000e18, 10_000e18, 100_000e18],
+                "counted_stake": [10_000e18, 10_000e18, 100_000e18],
                 "total_query_fees": [10.0, 10.0, 10.0],
                 # The score job's own copy, which must be worked out again, not kept.
                 "norm_stake_to_fees": [0.5, 0.5, 0.5],
@@ -983,7 +983,7 @@ class TestScaleSetByPickableIndexers:
     # Over query fees of 1 each, stake-to-fees ratios of 10,000, 1,000 and 100: 3, 2 and 1 steps
     # of 10 over the contract minimum ratio of 10.
     STAKE = {
-        "last_known_slashable_stake": [10_000e18, 1_000e18, 100e18],
+        "counted_stake": [10_000e18, 1_000e18, 100e18],
         "total_query_fees": [1.0, 1.0, 1.0],
     }
 
@@ -1057,7 +1057,7 @@ class TestScaleSetByPickableIndexers:
     def test_zero_fee_candidates_keep_full_stake_to_fees_marks(self):
         """With only zero-fee indexers left to pick, they still score 1.0 (maximum capacity)."""
         history = self._history(
-            last_known_slashable_stake=[100e18, 50e18, 50e18], total_query_fees=[1.0, 0.0, 0.0]
+            counted_stake=[100e18, 50e18, 50e18], total_query_fees=[1.0, 0.0, 0.0]
         )
 
         processor = IndexerSelector(
@@ -1087,7 +1087,7 @@ class TestScaleSetByPickableIndexers:
         A's ratio of 1,000,000,000,000 the best, B would score 2/11 and C 1/11.
         """
         history = self._history(
-            last_known_slashable_stake=[1e30, 1_000e18, 100e18], total_query_fees=[1.0, 1.0, 1.0]
+            counted_stake=[1e30, 1_000e18, 100e18], total_query_fees=[1.0, 1.0, 1.0]
         )
 
         processor = IndexerSelector(
@@ -1118,7 +1118,7 @@ class TestScaleSetByPickableIndexers:
                 "indexer": ["A", "B", "C", "D"],
                 "destination_loc": ["loc1", "loc2", "loc3", "loc4"],
                 "org": ["org1", "org2", "org3", "org4"],
-                "last_known_slashable_stake": [10_000e18, 1_000e18, 100e18, "abc"],
+                "counted_stake": [10_000e18, 1_000e18, 100e18, "abc"],
                 "total_query_fees": [1.0, 1.0, 1.0, 1.0],
             }
         )
@@ -1150,7 +1150,7 @@ class TestScaleSetByPickableIndexers:
         indexer, blocked A and B do not set the scale and every indexer counts as 1 on it.
         """
         history = self._history(
-            last_known_slashable_stake=[10_000e18, 1_000e18, "abc"],
+            counted_stake=[10_000e18, 1_000e18, "abc"],
             total_query_fees=[1.0, 1.0, 1.0],
         )
 
@@ -1277,7 +1277,7 @@ class TestNormalizeMetrics:
                 "% up_x": [0, 10, 50, 75.7575, 99.9],
                 # Over the fee of 280 that the middle base price of 300 gives, the last 3 are
                 # above the contract minimum stake-to-fees ratio of 10.
-                "last_known_slashable_stake": [-5.15e18, 0, 11_250e18, 30_000e18, 1_200_000e18],
+                "counted_stake": [-5.15e18, 0, 11_250e18, 30_000e18, 1_200_000e18],
                 "average_status": [0, 1, 50, 75.7575, 99.9],
                 "base_price_per_epoch": [10, 200, 300, 400.457, 1000],
                 "price_per_entity": [0.1, 0.2, 0.3, 0.4, 0.5],
@@ -1295,7 +1295,7 @@ class TestNormalizeMetrics:
             # Original columns
             "Latency Coefficient + Error Confidence Interval",
             "% up_x",
-            "last_known_slashable_stake",
+            "counted_stake",
             "average_status",
             "base_price_per_epoch",
             "price_per_entity",
@@ -1741,7 +1741,7 @@ class TestSyncedIndexerPreference:
                 ],
                 "% up_x": [100.0] * 5,
                 # Ample stake for everyone, so each scores 1 on stake-to-fees.
-                "last_known_slashable_stake": [1e27] * 5,
+                "counted_stake": [1e27] * 5,
                 "total_query_fees": [10.0] * 5,
                 "average_status": [1.0] * 5,
                 "base_price_per_epoch": [50, 55, 60, 65, 100],
@@ -1852,7 +1852,7 @@ class TestSyncedIndexerPreference:
                     1,
                 ],
                 "% up_x": [10, 99, 99, 99, 99],
-                "last_known_slashable_stake": [1_000e18, 1e27, 1e27, 1e27, 1e27],
+                "counted_stake": [1_000e18, 1e27, 1e27, 1e27, 1e27],
                 "total_query_fees": [10.0] * 5,
                 "average_status": [0.1, 0.99, 0.99, 0.99, 0.99],
                 "base_price_per_epoch": [900, 100, 100, 100, 100],

@@ -30,13 +30,38 @@ from redpanda import RedpandaProvider  # noqa: E402
 
 INDEXERS = ["0x" + c * 40 for c in "abc"]
 URLS = {indexer: f"https://{indexer[2:8]}.example/" for indexer in INDEXERS}
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stake"]
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "counted_stake"]
 READ_AT = "stake_read_at"
 MEASURED_AT = "quality_measured_at"
 QUALITY_COLUMNS = ["uptime_score", "success_rate", "lat_lin_reg_coefficient", "query_count"]
-STAKE = [{"id": indexer, "stakedTokens": "1000000", "lockedTokens": "0"} for indexer in INDEXERS]
+SUBGRAPH_SERVICE = "0x" + "5e" * 20
 REJECTED_KEY = {"errors": [{"message": "auth error: API key not found"}]}
-WORKING = {"data": {"indexers": STAKE}}
+
+
+def _stake_reply(indexers: list[str]) -> dict[str, Any]:
+    """The network subgraph's answer to the stake read when each of indexers has 1,000,000 wei
+    provisioned to SubgraphService and no delegation. The read makes 4 queries, for the latest
+    block and then the data services, indexers and provisions at it, and this 1 reply answers
+    each of them."""
+    provisions = [
+        {
+            "id": f"{indexer}-{SUBGRAPH_SERVICE}",
+            "indexer": {"id": indexer},
+            "dataService": {"id": SUBGRAPH_SERVICE},
+            "tokensProvisioned": "1000000",
+            "tokensThawing": "0",
+            "delegatedTokens": "0",
+            "delegatedThawingTokens": "0",
+        }
+        for indexer in indexers
+    ]
+    service = {"id": SUBGRAPH_SERVICE, "delegationRatio": 16, "stakeToFeesRatio": "10"}
+    listed = [{"id": indexer} for indexer in indexers]
+    entities = {"dataServices": [service], "indexers": listed, "provisions": provisions}
+    return {"data": {"_meta": {"block": {"number": 250_000_000}}, **entities}}
+
+
+WORKING = _stake_reply(INDEXERS)
 NOW = datetime(2026, 11, 11, 11, 30, tzinfo=timezone.utc)
 HELD_STAKE = [500_000.0, 600_000.0, 700_000.0]
 HELD_FEES = [50.0, 0.0, 70.0]
@@ -170,7 +195,7 @@ def _held(read_at: Optional[datetime], indexers: list[str] = INDEXERS) -> list[d
         {
             "indexer": indexer,
             "success_rate": 0.2,
-            "last_known_slashable_stake": stake,
+            "counted_stake": stake,
             "total_query_fees": fees,
             "stake_to_fees": stake / fees if fees else None,
             READ_AT: read_at.isoformat() if read_at else None,
@@ -251,7 +276,7 @@ class TestFailedStakeLookup:
 
     @pytest.mark.usefixtures("replay")
     def test_the_run_keeps_the_quality_scores_a_working_lookup_gives(self):
-        working = _scores({"data": {"indexers": STAKE}})
+        working = _scores(WORKING)
         failed = _scores(REJECTED_KEY)
 
         pd.testing.assert_frame_equal(
@@ -259,7 +284,7 @@ class TestFailedStakeLookup:
         )
         assert failed.loc[INDEXERS, "success_rate"].tolist() == [1.0, 0.75, 0.5]
         assert failed.loc[INDEXERS, STAKE_COLUMNS].isna().all().all()
-        assert working.loc[INDEXERS, "last_known_slashable_stake"].tolist() == [1_000_000.0] * 3
+        assert working.loc[INDEXERS, "counted_stake"].tolist() == [1_000_000.0] * 3
 
     @pytest.mark.usefixtures("replay")
     def test_the_job_pushes_measured_scores_with_stake_missing(self, monkeypatch, iisa, caplog):
@@ -284,7 +309,7 @@ class TestStakeReadTime:
     @pytest.mark.usefixtures("replay")
     def test_a_successful_lookup_stamps_the_read_time_as_now(self):
         before = datetime.now(timezone.utc)
-        scores = _scores({"data": {"indexers": STAKE}})
+        scores = _scores(WORKING)
         after = datetime.now(timezone.utc)
 
         read_at = pd.to_datetime(scores.loc[INDEXERS, READ_AT], utc=True)
@@ -407,7 +432,7 @@ class TestReusingAnEarlierRead:
 
     def test_a_working_lookup_leaves_nobody_out(self, monkeypatch, iisa, clock, caplog):
         """The subgraph answers, but without c. That is no reuse, so c stays, as it always has."""
-        without_c = {"data": {"indexers": STAKE[:2]}}
+        without_c = _stake_reply(INDEXERS[:2])
 
         with caplog.at_level("INFO"):
             pushed = _run_job(monkeypatch, iisa, without_c)
@@ -421,7 +446,7 @@ class TestReusingAnEarlierRead:
         iisa.held = [
             {
                 "indexer": indexer,
-                "last_known_slashable_stake": 0.0,
+                "counted_stake": 0.0,
                 "total_query_fees": 0.0,
                 "stake_to_fees": None,
                 "norm_stake_to_fees": 0.5,
@@ -484,7 +509,7 @@ class TestReusableStake:
         rows = [
             good,
             {**good, "indexer": INDEXERS[1], READ_AT: (NOW + timedelta(hours=1)).isoformat()},
-            {**good, "indexer": INDEXERS[2], "last_known_slashable_stake": "lots"},
+            {**good, "indexer": INDEXERS[2], "counted_stake": "lots"},
             {**good, "indexer": "0x" + "d" * 40, "total_query_fees": -1.0},
             {**good, "indexer": "0x" + "e" * 40, READ_AT: 1_700_000_000},
             {**good, "indexer": 7},
@@ -496,6 +521,27 @@ class TestReusableStake:
         answer = reusable_stake({"scores": rows}, NOW)
 
         assert answer.index.tolist() == [INDEXERS[0]]
+        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+
+    def test_a_row_an_earlier_job_pushed_is_read_by_the_other_name(self):
+        """An earlier job pushed counted stake only as last_known_slashable_stake."""
+        from stake_reads import reusable_stake
+
+        good = _held(NOW - timedelta(hours=1))[0]
+        earlier = {k: v for k, v in good.items() if k != "counted_stake"}
+        earlier["last_known_slashable_stake"] = good["counted_stake"]
+
+        answer = reusable_stake({"scores": [earlier]}, NOW)
+
+        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+
+    def test_counted_stake_is_read_before_the_other_name(self):
+        from stake_reads import reusable_stake
+
+        good = _held(NOW - timedelta(hours=1))[0]
+
+        answer = reusable_stake({"scores": [{**good, "last_known_slashable_stake": 1.0}]}, NOW)
+
         assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
 
 

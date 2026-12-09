@@ -39,7 +39,7 @@ from test_run_without_stake import (  # noqa: E402
 A, B, C = INDEXERS
 MEASURED_AT = "quality_measured_at"
 READ_AT = "stake_read_at"
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stake"]
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "counted_stake"]
 QUALITY_COLUMNS = [
     "lat_lin_reg_coefficient",
     "lat_coefficient_std_error",
@@ -338,7 +338,7 @@ class TestCarriedOver:
             "indexer": indexer,
             "uptime_score": 0.9,
             "average_status": 0.8,
-            "last_known_slashable_stake": 1_000.0,
+            "counted_stake": 1_000.0,
             "total_query_fees": 10.0,
             READ_AT: recent,
             MEASURED_AT: recent,
@@ -365,7 +365,7 @@ class TestCarriedOver:
             self._row(e),
             self._row(e),
             self._row(7),
-            self._row(f, last_known_slashable_stake="lots"),
+            self._row(f, counted_stake="lots"),
             "not a row",
         ]
 

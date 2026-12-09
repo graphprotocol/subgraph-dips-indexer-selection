@@ -325,7 +325,7 @@ def _record(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
         "stake_to_fees": 10_000_000.0,
         "total_query_fees": 10.0,
         # Enough for every indexer to score 1 on stake-to-fees, whichever price sets the fee.
-        "last_known_slashable_stake": 100_000_000e18,
+        "counted_stake": 100_000_000e18,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
         "dst_lon": 4.9,

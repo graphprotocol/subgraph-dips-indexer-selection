@@ -61,6 +61,34 @@ def test_pagination_two_pages(mock_post):
 
 
 @patch("subgraph.requests.post")
+def test_pagination_sends_only_the_paging_variables_unless_given_more(mock_post):
+    mock_post.return_value = _mock_response({"data": {"indexers": [{"id": "0x01"}]}})
+
+    paginate_subgraph_query(DUMMY_URL, DUMMY_QUERY, entity="indexers")
+
+    assert mock_post.call_args.kwargs["json"]["variables"] == {"first": 1000, "lastId": ""}
+
+
+@patch("subgraph.requests.post")
+def test_pagination_sends_extra_variables_with_every_page(mock_post):
+    """A query's own variables, such as the block to read at, go out with each page beside
+    the paging ones."""
+    page1 = [{"id": f"0x{i:04x}"} for i in range(1000)]
+    mock_post.side_effect = [
+        _mock_response({"data": {"indexers": page1}}),
+        _mock_response({"data": {"indexers": [{"id": "0xffff"}]}}),
+    ]
+
+    result = paginate_subgraph_query(DUMMY_URL, DUMMY_QUERY, variables={"block": 123})
+
+    assert len(result) == 1001
+    assert [call.kwargs["json"]["variables"] for call in mock_post.call_args_list] == [
+        {"block": 123, "first": 1000, "lastId": ""},
+        {"block": 123, "first": 1000, "lastId": page1[-1]["id"]},
+    ]
+
+
+@patch("subgraph.requests.post")
 def test_pagination_full_page_then_empty_page(mock_post):
     """Exactly 1,000 entities: a full page, then an empty one asked for after the last id."""
     page1 = [{"id": f"0x{i:04x}"} for i in range(1000)]

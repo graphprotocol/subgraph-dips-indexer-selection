@@ -32,7 +32,7 @@ def client() -> TestClient:
         {
             "indexer": [ABC, XYZ, ODD],
             "norm_lat_lin_reg_coefficient": [0.8, 0.6, 0.4],
-            "last_known_slashable_stake": [200_000e18, 2_000_000e18, 20_000e18],
+            "counted_stake": [200_000e18, 2_000_000e18, 20_000e18],
             "total_query_fees": [10.0, 10.0, 10.0],
             "% up_x": [98.5, 100.0, 90.0],
             "average_status": [0.985, 1.0, 0.9],
@@ -129,7 +129,7 @@ def _client_with_queries(queries_by_chain) -> TestClient:
             "indexer": [ABC, XYZ],
             "% up_x": [98.5, 100.0],
             "average_status": [0.985, 1.0],
-            "last_known_slashable_stake": [200_000e18, 2_000_000e18],
+            "counted_stake": [200_000e18, 2_000_000e18],
             "total_query_fees": [10.0, 10.0],
             "dips_info_available": [True, True],
             "dips_supported_networks": ['["arbitrum-one"]', '["arbitrum-one"]'],

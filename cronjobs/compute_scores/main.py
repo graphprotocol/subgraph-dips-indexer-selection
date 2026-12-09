@@ -24,7 +24,7 @@ from processing import (
     validate_geoip_databases,
 )
 from redpanda import RedpandaProvider
-from stake_reads import STAKE_READ_AT, utc_now
+from stake_reads import COUNTED_STAKE, STAKE_READ_AT, utc_now
 from subgraph import discover_indexers_from_network_subgraph, subgraph_url_problem
 
 logging.basicConfig(
@@ -239,7 +239,7 @@ def _warn_about_missing_stake(
     """
     if scores_df is None or mode not in (MODE_FULL, MODE_PARTIAL):
         return
-    stake = scores_df.get("last_known_slashable_stake")
+    stake = scores_df.get(COUNTED_STAKE)
     if stake is None or stake.empty:
         return
     no_read_times = pd.Series(None, index=scores_df.index, dtype=object)

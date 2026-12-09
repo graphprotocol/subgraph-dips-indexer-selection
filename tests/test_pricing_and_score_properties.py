@@ -420,7 +420,7 @@ RAW_METRICS = {
     SEL_LATENCY_CI: st.floats(min_value=0, max_value=5),
     "% up_x": st.floats(min_value=0, max_value=100),
     "average_status": st.floats(min_value=0, max_value=1),
-    "last_known_slashable_stake": st.floats(min_value=0, max_value=1e27),
+    "counted_stake": st.floats(min_value=0, max_value=1e27),
     "total_query_fees": st.floats(min_value=0, max_value=1e6),
     "base_price_per_epoch": st.floats(min_value=0, max_value=1e6),
     "price_per_entity": st.floats(min_value=0, max_value=1e6),
@@ -458,9 +458,7 @@ def metric_tables(draw: st.DrawFn) -> pd.DataFrame:
 @given(table=metric_tables())
 # Text, or a column holding only None, raised inside normalisation, so selection scored
 # every indexer on whichever metrics were done before the error.
-@example(
-    table=pd.DataFrame({"indexer": INDEXER_IDS[:2], "last_known_slashable_stake": [0.0, "abc"]})
-)
+@example(table=pd.DataFrame({"indexer": INDEXER_IDS[:2], "counted_stake": [0.0, "abc"]}))
 @example(table=pd.DataFrame({"indexer": INDEXER_IDS[:1], "average_status": [None]}))
 # A carried-over norm_ score was kept as pushed, so a value of 2 or inf outranked everyone.
 @example(table=pd.DataFrame({"indexer": INDEXER_IDS[:1], "norm_stake_to_fees": [2.0]}))
@@ -519,7 +517,7 @@ def _stake_scores(stake: list[Any]) -> np.ndarray:
     names = INDEXER_IDS[: len(stake)]
     table = pd.DataFrame({"indexer": names, "total_query_fees": [10.0] * len(stake)})
     in_wei = [value * 1e18 if isinstance(value, float) else value for value in stake]
-    table["last_known_slashable_stake"] = pd.Series(in_wei, dtype=object)
+    table["counted_stake"] = pd.Series(in_wei, dtype=object)
     return _normalize_metrics(table, price_ceiling=30.0)["norm_stake_to_fees"].to_numpy(float)
 
 
@@ -619,7 +617,7 @@ def selection_cases(
         row.update({column: values[position] for column, values in metrics.items()})
         row.update(org=org, destination_loc=draw(st.sampled_from(["1,1", "2,2", "3,3"])))
         row["total_query_fees"] = draw(fee_values)
-        row["last_known_slashable_stake"] = draw(stake_values)
+        row["counted_stake"] = draw(stake_values)
 
     cap = _caps(draw, [t.price for t in truths.values() if t.price is not None])
     entity_cap = _caps(
@@ -681,7 +679,7 @@ def _example_row(indexer: str, org: str, **overrides: Any) -> dict[str, Any]:
         "average_status": 0.99,
         "stake_to_fees": 10e18,
         "total_query_fees": 1.0,
-        "last_known_slashable_stake": 10e18,
+        "counted_stake": 10e18,
     }
     return {**row, **overrides}
 
@@ -711,11 +709,7 @@ def _assert_selection_scores(selector: Optional[IndexerSelector]) -> None:
 
 
 @given(case=selection_cases())
-@example(
-    case=_example_case(
-        [_example_row(FIRST, "org-a", last_known_slashable_stake=None)], num_candidates=1
-    )
-)
+@example(case=_example_case([_example_row(FIRST, "org-a", counted_stake=None)], num_candidates=1))
 # Text in a carried-over norm_ score failed the score breakdown log, so selection gave a 500.
 @example(
     case=_example_case(
