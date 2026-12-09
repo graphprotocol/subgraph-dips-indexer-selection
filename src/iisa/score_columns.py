@@ -23,9 +23,9 @@ STAKE_TO_FEES = "stake_to_fees"
 # provisioned to SubgraphService plus delegation up to the delegation ratio times that, less
 # thawing tokens. Delegation counts whether or not it can be slashed.
 COUNTED_STAKE = "counted_stake"
-# Another name for counted stake. The job pushes it beside COUNTED_STAKE for readers not yet
-# moved over, and the service reads it only from scores without COUNTED_STAKE, as in pushes
-# from earlier job versions.
+# Another name for counted stake, pushed beside COUNTED_STAKE for readers not yet moved over. The
+# service reads it only from scores without COUNTED_STAKE: an earlier job's, where it is own stake
+# less locked tokens with no delegation.
 LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
 # The indexer's query fees over the job's 28-day window in GRT, and when the job read its stake
 # from the network subgraph, which is empty for a stake it never read.
