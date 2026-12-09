@@ -19,8 +19,9 @@ SUCCESS_RATE = "success_rate"
 # no longer reads it: it works the stake-to-fees factor out from the 2 columns below, since the
 # fees it divides by depend on the request.
 STAKE_TO_FEES = "stake_to_fees"
-# An indexer's stake in wei, its query fees over the job's 28-day window in GRT, and when the
-# job read that stake from the network subgraph, which is empty for a stake it never read.
+# An indexer's stake in wei: its own stake provisioned to SubgraphService plus delegation up to
+# the delegation ratio times that, less thawing tokens. Then its query fees over the job's 28-day
+# window in GRT, and when the job read that stake, which is empty for a stake it never read.
 LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
 TOTAL_QUERY_FEES = "total_query_fees"
 STAKE_READ_AT = "stake_read_at"
