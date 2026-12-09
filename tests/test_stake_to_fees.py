@@ -39,6 +39,8 @@ CEILING = 300.0
 FEE = 280.0
 NAMES = "ABCDEFGH"
 STAKE_TO_FEES = "norm_stake_to_fees"
+# SubgraphService's stake-to-fees ratio, which the score job sends with every row it read stake for.
+MINIMUM = "contract_minimum_stake_to_fees_ratio"
 # The score job pushes stake in wei, 10^18 to 1 GRT, and fees in GRT.
 WEI = 10**18
 
@@ -52,7 +54,12 @@ def _table(stake: list[Any], query_fees: list[Any], **columns: Any) -> pd.DataFr
     """1 row per indexer, named A, B, C and so on, with its 28-day query fees and its stake,
     which is given in GRT and held in wei, as the score job pushes it."""
     table = pd.DataFrame(
-        {"indexer": list(NAMES[: len(stake)]), "total_query_fees": query_fees, **columns}
+        {
+            "indexer": list(NAMES[: len(stake)]),
+            "total_query_fees": query_fees,
+            MINIMUM: 10.0,
+            **columns,
+        }
     )
     table["counted_stake"] = pd.Series([_in_wei(s) for s in stake], dtype=object)
     return table
@@ -89,10 +96,61 @@ class TestTheStakeColumn:
         assert _scores(table) == pytest.approx([0.5, 1.0])
 
 
-class TestTheFormula:
-    def test_the_contract_minimum_stake_to_fees_ratio_is_10(self):
-        assert indexer_selection.CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO == 10
+class TestTheContractMinimum:
+    """The score job sends SubgraphService's stake-to-fees ratio with the scores, and the log
+    scale starts there. Scores without a usable one are scored from 10, with a warning."""
 
+    def test_the_log_scale_starts_at_the_minimum_the_scores_carry(self):
+        """Ratios of 100 and 1,000 above a minimum of 10^1.5: 100 is a third of the way up."""
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0], **{MINIMUM: 10**1.5})
+
+        assert _scores(table) == pytest.approx([1 / 3, 1.0])
+
+    def test_the_factor_is_left_out_when_no_ratio_beats_the_minimum_the_scores_carry(self, caplog):
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0], **{MINIMUM: 2_000.0})
+
+        with caplog.at_level(logging.WARNING):
+            scores = _scores(table)
+
+        assert all(math.isnan(score) for score in scores)
+        (warning,) = _left_out_warnings(caplog)
+        assert "is 1000, not above the contract minimum stake-to-fees ratio of 2000" in warning
+
+    @pytest.mark.parametrize(
+        "minimum",
+        [None, math.nan, 0.0, -10.0, "twenty"],
+        ids=["null", "nan", "0", "below-0", "text"],
+    )
+    def test_scores_without_a_usable_minimum_are_scored_from_10(self, minimum, caplog):
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0], **{MINIMUM: minimum})
+
+        with caplog.at_level(logging.WARNING):
+            assert _scores(table) == pytest.approx([0.5, 1.0])
+
+        (warning,) = [m for m in _stake_messages(caplog) if "no usable contract minimum" in m]
+        assert "scored from 10" in warning
+
+    def test_scores_from_a_job_older_than_the_minimum_are_scored_from_10(self, caplog):
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0]).drop(columns=MINIMUM)
+
+        with caplog.at_level(logging.WARNING):
+            assert _scores(table) == pytest.approx([0.5, 1.0])
+
+        assert any("no usable contract minimum" in m for m in _stake_messages(caplog))
+
+    def test_no_minimum_is_needed_when_no_indexer_has_a_stake_reading(self, caplog):
+        table = _table([None, None], [720.0, 720.0], **{MINIMUM: None})
+
+        with caplog.at_level(logging.WARNING):
+            _scores(table)
+
+        assert not any("no usable contract minimum" in m for m in _stake_messages(caplog))
+
+    def test_10_is_the_fallback(self):
+        assert indexer_selection.FALLBACK_CONTRACT_MINIMUM_RATIO == 10
+
+
+class TestTheFormula:
     def test_known_numbers(self):
         """Each indexer has 720 of query fees but B, so with this agreement's 280 the fees are
         1,000, 10,000, 1,000 and 1,000 and the ratios 100, 10, 1,000 and 31.6. On a log scale
@@ -337,6 +395,7 @@ class TestMissingStake:
                 "indexer": [*names, "Z"],
                 "total_query_fees": 720.0,
                 "counted_stake": [None] * count + [1_000_000 * WEI],
+                MINIMUM: 10.0,
             }
         )
 
@@ -567,6 +626,7 @@ def _pushed(indexer: str, stake: Optional[float], fees: Optional[float], **chang
         "total_query_fees": fees,
         "counted_stake": in_wei,
         "stake_read_at": None if stake is None else READ_AT,
+        MINIMUM: None if stake is None else 10.0,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
         "dst_lon": 4.9,
@@ -595,7 +655,15 @@ TOO_LITTLE_STAKE = [
 WITHOUT_STAKE = [_pushed(indexer, None, None) for indexer in (A, B, C)]
 # What its last-resort fallback sends: every stake and fee 0, no read time, its own 0.5.
 DEGRADED = [
-    _pushed(indexer, 0.0, 0.0, stake_read_at=None, norm_stake_to_fees=0.5, latency_ms=None)
+    _pushed(
+        indexer,
+        0.0,
+        0.0,
+        stake_read_at=None,
+        norm_stake_to_fees=0.5,
+        latency_ms=None,
+        **{MINIMUM: None},
+    )
     for indexer in (A, B, C)
 ]
 
@@ -745,6 +813,20 @@ class TestTheScoreEndpoints:
         formula = load(MEASURED).get("/scores/weighted").json()["formula"]
 
         assert formula["value_weights"] == {"base_price": 0.8, "price_per_entity": 0.2}
+        assert formula["contract_minimum_stake_to_fees_ratio"] == 10
+
+    def test_the_formula_block_gives_the_minimum_the_scores_carry(self, load):
+        records = [{**record, MINIMUM: 20.0} for record in MEASURED]
+
+        formula = load(records).get("/scores/weighted").json()["formula"]
+
+        assert formula["contract_minimum_stake_to_fees_ratio"] == 20
+
+    def test_the_formula_block_gives_10_for_scores_without_a_minimum(self, load):
+        records = [{k: v for k, v in record.items() if k != MINIMUM} for record in MEASURED]
+
+        formula = load(records).get("/scores/weighted").json()["formula"]
+
         assert formula["contract_minimum_stake_to_fees_ratio"] == 10
 
     def test_no_ceiling_there_is_expected_so_it_is_not_a_warning(self, load, caplog):

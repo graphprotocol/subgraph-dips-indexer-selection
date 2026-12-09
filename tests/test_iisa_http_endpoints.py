@@ -3966,6 +3966,7 @@ class TestScoreHelpers:
                 "% up_x": [100.0, 98.5],
                 "latency_ms": [100.0, 200.0],
                 "counted_stake": [100_000e18, 50_000e18],
+                "contract_minimum_stake_to_fees_ratio": [10.0, 10.0],
                 "total_query_fees": [10.0, 10.0],
                 "dips_min_grt_per_30_days": ['{"base": "40"}', '{"base": "60"}'],
             }

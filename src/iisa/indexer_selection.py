@@ -18,6 +18,7 @@ import pandas as pd
 
 from .log_limit import LogLimit
 from .score_columns import (
+    CONTRACT_MINIMUM_RATIO,
     COUNTED_STAKE,
     LAST_KNOWN_SLASHABLE_STAKE,
     LATENCY_MS,
@@ -34,6 +35,7 @@ __all__ = [
     "IndexerSelector",
     "Pick",
     "Step",
+    "contract_minimum_ratio",
     "holds_stake_reading",
     "read_metric",
     "DeploymentId",
@@ -88,10 +90,10 @@ VALUE_WEIGHTS: Mapping[str, float] = MappingProxyType(
     }
 )
 
-# The contract minimum stake-to-fees ratio: an indexer whose stake-to-fees ratio is at or below
-# it scores 0 on stake-to-fees. A fixed value for now; the score job will read the value set in
-# the contract on chain and supply it with the scores.
-CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO = 10
+# The contract minimum stake-to-fees ratio for scores that carry none, as from a score job older
+# than the field: SubgraphService's value in December 2026. A ratio at or below the minimum
+# scores 0 on stake-to-fees.
+FALLBACK_CONTRACT_MINIMUM_RATIO = 10
 
 # The score job pushes stake in wei, 10^18 to 1 GRT, beside fees in GRT. The selector reads
 # stake in GRT, so that a stake-to-fees ratio is of GRT to GRT.
@@ -1187,16 +1189,48 @@ def _score_stake_to_fees(
         if sets_scale.any():
             _warn_about_leaving_stake_to_fees_out("no_stake", _NO_STAKE_READING)
         return left_out
+    minimum = _minimum_to_score_from(merged)
     agreement_fee = _agreement_fee(merged, price_ceiling, sets_scale)
     fees = _fees_counted(merged, agreement_fee, dips_fees or {}, members, stake.notna())
     ratios = _stake_to_fees_ratios(stake, fees)
     best = float(ratios[sets_scale].max())
-    if not best > CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO:
-        why = _no_ratio_above_minimum(best, agreement_fee)
+    if not best > minimum:
+        why = _no_ratio_above_minimum(best, agreement_fee, minimum)
         _warn_about_leaving_stake_to_fees_out("best_ratio", why)
         return left_out
     _warn_about_missing_stake(merged, stake.isna())
-    return _score_ratios(ratios, sets_scale).mask(stake.isna(), 0.0)
+    return _score_ratios(ratios, sets_scale, minimum).mask(stake.isna(), 0.0)
+
+
+def contract_minimum_ratio(scores: pd.DataFrame) -> Optional[float]:
+    """The contract minimum stake-to-fees ratio the scores carry: the largest number above 0 in
+    any row, as every row 1 run reads stake for carries the same. None when no row has one.
+    """
+    if CONTRACT_MINIMUM_RATIO not in scores.columns:
+        return None
+    ratios = _as_numbers(scores[CONTRACT_MINIMUM_RATIO])
+    usable = ratios[np.isfinite(ratios) & (ratios > 0)]
+    return float(usable.max()) if not usable.empty else None
+
+
+def _minimum_to_score_from(merged: pd.DataFrame) -> float:
+    """The contract minimum the scores carry, or FALLBACK_CONTRACT_MINIMUM_RATIO with a warning
+    at most once in STAKE_WARNING_MINUTES when they carry none.
+    """
+    minimum = contract_minimum_ratio(merged)
+    if minimum is not None:
+        return minimum
+    held_back = _STAKE_WARNINGS.allow("no_minimum", _current_minute())
+    if held_back is not None:
+        logger.warning(
+            "The loaded scores carry no usable contract minimum stake-to-fees ratio, as from a "
+            "score job older than the field, so stake-to-fees is scored from %d. Logged at most "
+            "once every %d minutes, with %d held back since the last",
+            FALLBACK_CONTRACT_MINIMUM_RATIO,
+            STAKE_WARNING_MINUTES,
+            held_back,
+        )
+    return float(FALLBACK_CONTRACT_MINIMUM_RATIO)
 
 
 def _stake_readings(merged: pd.DataFrame) -> pd.Series:
@@ -1238,12 +1272,11 @@ _NO_STAKE_READING = (
 )
 
 
-def _no_ratio_above_minimum(best: float, agreement_fee: float) -> str:
+def _no_ratio_above_minimum(best: float, agreement_fee: float, minimum: float) -> str:
     return (
         f"the best stake-to-fees ratio among the indexers that set the scale is {best:.4g}, "
-        "not above the contract minimum stake-to-fees ratio of "
-        f"{CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO}, so it can tell no candidate apart. This "
-        f"agreement's fee was counted as {agreement_fee:.4g} GRT."
+        f"not above the contract minimum stake-to-fees ratio of {minimum:.4g}, so it can tell "
+        f"no candidate apart. This agreement's fee was counted as {agreement_fee:.4g} GRT."
     )
 
 
@@ -1378,14 +1411,13 @@ def _stake_to_fees_ratios(stake: pd.Series, fees: pd.Series) -> pd.Series:
     return ratios.mask(no_fees & (stake > 0), np.inf).mask(no_fees & (stake <= 0), 0.0)
 
 
-def _score_ratios(ratios: pd.Series, sets_scale: pd.Series) -> pd.Series:
+def _score_ratios(ratios: pd.Series, sets_scale: pd.Series, minimum: float) -> pd.Series:
     """Score each stake-to-fees ratio as log(ratio / minimum) / log(best / minimum), held to
     [0, 1]: 0 at the contract minimum or below, 1 at the best or above. The best is the highest
     finite ratio among the rows that set the scale, or among all rows when none of theirs is
     finite. An infinite ratio always scores 1, and beside one a best at or below the minimum
     scores every finite ratio 0. A missing ratio is the caller's to score.
     """
-    minimum = CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO
     finite = pd.Series(np.isfinite(ratios), index=ratios.index)
     scale = ratios[finite & sets_scale]
     if scale.empty:

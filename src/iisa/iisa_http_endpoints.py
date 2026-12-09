@@ -92,7 +92,7 @@ from .freshness import (
 from .indexer_selection import (
     BLEND_FULL_WEIGHT_QUERIES,
     BLEND_PRIOR_QUERIES,
-    CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
+    FALLBACK_CONTRACT_MINIMUM_RATIO,
     QUALITY_WEIGHTS,
     VALUE_WEIGHTS,
     EthAddressStr,
@@ -100,6 +100,7 @@ from .indexer_selection import (
     IpfsHashStr,
     Pick,
     Step,
+    contract_minimum_ratio,
     holds_stake_reading,
 )
 from .log_limit import LogLimit
@@ -523,7 +524,8 @@ class ScoreFormula(BaseModel):
     the indexer's over all its chains, the chain's own counting n / (n + blend_prior_queries)
     with n queries there, and in full from blend_full_weight_queries. A freshness share is taken
     over at least freshness_min_checks, and a chain is weighed once its checks span that many.
-    A stake-to-fees ratio at or below contract_minimum_stake_to_fees_ratio scores 0.
+    A stake-to-fees ratio at or below contract_minimum_stake_to_fees_ratio scores 0: the one the
+    loaded scores carry, or FALLBACK_CONTRACT_MINIMUM_RATIO when they carry none.
     """
 
     share_exponent: int
@@ -535,14 +537,17 @@ class ScoreFormula(BaseModel):
     freshness_min_checks: int
 
 
-def _score_formula() -> ScoreFormula:
+def _score_formula(scores: Optional[pd.DataFrame] = None) -> ScoreFormula:
     """The constants behind the scores, each weight keyed by the component it weighs."""
+    minimum = contract_minimum_ratio(scores) if scores is not None else None
+    if minimum is None:
+        minimum = FALLBACK_CONTRACT_MINIMUM_RATIO
     component = {norm.removeprefix("norm_"): name for norm, name in _BREAKDOWN_COMPONENTS}
     return ScoreFormula(
         share_exponent=SHARE_EXPONENT,
         quality_weights={component[metric]: w for metric, w in QUALITY_WEIGHTS.items()},
         value_weights={component[metric]: w for metric, w in VALUE_WEIGHTS.items()},
-        contract_minimum_stake_to_fees_ratio=CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
+        contract_minimum_stake_to_fees_ratio=minimum,
         blend_prior_queries=BLEND_PRIOR_QUERIES,
         blend_full_weight_queries=BLEND_FULL_WEIGHT_QUERIES,
         freshness_min_checks=MIN_SCORED_MINUTES,
@@ -1890,6 +1895,7 @@ def scores_weighted(
         computed_at=computed_at,
         count=len(entries),
         scores=entries,
+        formula=_score_formula(snap.data),
     )
 
 
