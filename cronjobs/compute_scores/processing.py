@@ -1122,7 +1122,7 @@ def transform_to_scores_schema(merged: pd.DataFrame) -> pd.DataFrame:
     scores[SUCCESS_RATE_BY_CHAIN] = merged.get(SUCCESS_RATE_BY_CHAIN)
     scores[QUERIES_BY_CHAIN] = merged.get(QUERIES_BY_CHAIN)
 
-    # Economic security metrics
+    # Stake and fees
     scores["stake_to_fees"] = merged.get("stake_to_fees")
     scores["total_query_fees"] = merged.get("total_query_fees", 0.0)
     scores[COUNTED_STAKE] = merged.get(COUNTED_STAKE, 0.0)
