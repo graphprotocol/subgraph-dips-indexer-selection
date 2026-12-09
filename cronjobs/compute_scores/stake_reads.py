@@ -24,7 +24,10 @@ COUNTED_STAKE = "counted_stake"
 # earlier job versions have only this name, holding own stake with no delegation, so none is reused.
 LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
 
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE]
+# SubgraphService's stake-to-fees ratio, read with the stake, which iisa scores stake-to-fees from.
+CONTRACT_MINIMUM_RATIO = "contract_minimum_stake_to_fees_ratio"
+
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE, CONTRACT_MINIMUM_RATIO]
 
 # When the stake in a row was read from the network subgraph. Missing for an indexer whose
 # stake the run does not have, and in the fallback scores, which never read stake.
@@ -134,10 +137,12 @@ def _check_row(row: dict, now: datetime) -> Union[dict, str]:
         return "read too long ago or in the future"
     if not isinstance(indexer, str) or stake is None or fees is None:
         return "with an unreadable indexer, stake or fees"
+    # A row from a job before the minimum was sent has none, and iisa then uses its own.
     return {
         "indexer": indexer,
         COUNTED_STAKE: stake,
         "total_query_fees": fees,
+        CONTRACT_MINIMUM_RATIO: _amount(row.get(CONTRACT_MINIMUM_RATIO)) or None,
         STAKE_READ_AT: read_at,
     }
 

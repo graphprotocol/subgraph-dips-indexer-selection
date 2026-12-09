@@ -171,6 +171,15 @@ def _grt(stake: pd.DataFrame) -> dict[str, float]:
 OWN = {"tokens": 1_000_000, "thawing": 100_000}
 
 
+class TestTheContractMinimum:
+    def test_every_row_carries_subgraph_services_stake_to_fees_ratio(self):
+        """The least stake SubgraphService lets back each unit of fees, read at the same block."""
+        services = [_service(stake_to_fees="12"), _service(OTHER_SERVICE, stake_to_fees="0")]
+        subgraph = FakeSubgraph([A, B], [_provision(A, **OWN)], services)
+
+        assert _read(subgraph)["contract_minimum_stake_to_fees_ratio"].tolist() == [12.0, 12.0]
+
+
 class TestTheFormula:
     def test_delegation_over_the_cap_counts_up_to_the_ratio_times_own_stake(self):
         """19,000,000 GRT of delegation is not thawing, but only 14,400,000 of it counts."""

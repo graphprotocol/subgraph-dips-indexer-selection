@@ -8,6 +8,7 @@ hours ago. An indexer with no such reading is left out beside those that have on
 has one, stake and fees go out as missing for all.
 """
 
+import copy
 import logging
 import os
 import sys
@@ -32,6 +33,7 @@ INDEXERS = ["0x" + c * 40 for c in "abc"]
 URLS = {indexer: f"https://{indexer[2:8]}.example/" for indexer in INDEXERS}
 STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "counted_stake"]
 READ_AT = "stake_read_at"
+MINIMUM = "contract_minimum_stake_to_fees_ratio"
 MEASURED_AT = "quality_measured_at"
 QUALITY_COLUMNS = ["uptime_score", "success_rate", "lat_lin_reg_coefficient", "query_count"]
 SUBGRAPH_SERVICE = "0x" + "5e" * 20
@@ -335,6 +337,30 @@ class TestStakeReadTime:
 
 
 @pytest.mark.usefixtures("iisa")
+class TestTheContractMinimum:
+    """Each run sends SubgraphService's stake-to-fees ratio, read with the stake, for iisa to
+    score stake-to-fees from."""
+
+    @pytest.mark.usefixtures("replay")
+    def test_the_pushed_scores_carry_the_ratio_the_lookup_read(self, monkeypatch, iisa):
+        reply = copy.deepcopy(WORKING)
+        reply["data"]["dataServices"][0]["stakeToFeesRatio"] = "12"
+
+        pushed = _run_job(monkeypatch, iisa, reply)
+
+        assert pushed
+        assert [row[MINIMUM] for row in pushed] == [12.0] * len(pushed)
+
+    def test_the_fallback_scores_carry_none(self, monkeypatch):
+        monkeypatch.setattr(processing, "fetch_dips_info", _pricing)
+        monkeypatch.setattr(processing, "fetch_and_filter_graph_node_versions", lambda df, _u: df)
+
+        scores = processing.compute_degraded_scores(URLS)
+
+        assert scores[MINIMUM].isna().all()
+
+
+@pytest.mark.usefixtures("iisa")
 class TestQualityMeasureTime:
     """Each run records when it measured latency, uptime and success from the replay."""
 
@@ -537,6 +563,24 @@ class TestReusableStake:
 
         assert answer.empty
         assert "1 from a job that predates counted stake" in caplog.text
+
+    def test_a_reused_row_keeps_the_contract_minimum_it_was_read_with(self):
+        from stake_reads import reusable_stake
+
+        good = _held(NOW - timedelta(hours=1))[0]
+
+        answer = reusable_stake({"scores": [{**good, MINIMUM: 12.0}]}, NOW)
+
+        assert answer.loc[INDEXERS[0], MINIMUM] == 12.0
+
+    def test_a_row_without_a_contract_minimum_is_still_reused(self):
+        """Rows a job before the field pushed have none; iisa then scores from its own default."""
+        from stake_reads import reusable_stake
+
+        answer = reusable_stake({"scores": _held(NOW - timedelta(hours=1))[:1]}, NOW)
+
+        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+        assert pd.isna(answer.loc[INDEXERS[0], MINIMUM])
 
     def test_counted_stake_is_read_before_the_other_name(self):
         from stake_reads import reusable_stake

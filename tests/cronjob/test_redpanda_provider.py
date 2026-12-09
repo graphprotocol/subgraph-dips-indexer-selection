@@ -955,6 +955,7 @@ class TestFetchStakeToFees:
             "stake_to_fees",
             "total_query_fees",
             "counted_stake",
+            "contract_minimum_stake_to_fees_ratio",
             "stake_read_at",
         ]
         assert list(result.columns) == expected_cols
