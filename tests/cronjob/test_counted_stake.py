@@ -406,6 +406,36 @@ class TestAFailedRead:
         assert stake.empty
         assert "no provisions to SubgraphService" in caplog.text
 
+    @pytest.mark.parametrize("broken", [{"id": None}, {"id": 7}, {}], ids=repr)
+    def test_an_indexer_without_a_text_id_fails_the_read(self, broken, caplog):
+        """Turned into text, its id would be pushed as a row for an indexer named None or 7."""
+        subgraph = FakeSubgraph([A, B], [_provision(A, 1_000_000)])
+        answer = subgraph.post
+
+        def answer_with_a_broken_row(*args: Any, **kwargs: Any) -> MagicMock:
+            reply = answer(*args, **kwargs)
+            data = reply.json.return_value.get("data", {})
+            if "indexers" in data:
+                data["indexers"] = [row if row["id"] == A else broken for row in data["indexers"]]
+            return reply
+
+        subgraph.post = answer_with_a_broken_row
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(subgraph)
+
+        assert stake.empty
+        assert f"an indexer with no text id: {broken!r}" in caplog.text
+
+    def test_a_provision_whose_indexer_has_no_id_fails_the_read(self, caplog):
+        provision = {**_provision(A, 1_000_000), "indexer": None}
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(FakeSubgraph([A], [provision]))
+
+        assert stake.empty
+        assert "an indexer with no text id: None" in caplog.text
+
     def test_a_provision_with_an_unreadable_amount_fails_the_read_too(self, caplog):
         provision = {**_provision(A, 1_000_000), "delegatedTokens": None}
 

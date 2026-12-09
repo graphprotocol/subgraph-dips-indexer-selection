@@ -99,9 +99,9 @@ def read_counted_stake(url: str) -> dict[str, int]:
         raise SubgraphResponseError("network subgraph returned no provisions to SubgraphService")
     _warn_about_thawing_more_than_held(to_service)
 
-    counted = {str(indexer.get("id")): 0 for indexer in indexers}
+    counted = {_text_id(indexer, "an indexer"): 0 for indexer in indexers}
     for provision in to_service:
-        counted[_related_id(provision, "indexer")] = counted_stake(provision, ratio)
+        counted[_indexer_of(provision)] = counted_stake(provision, ratio)
     logger.info(
         "Read stake for %d indexers at block %d, %d with a provision to SubgraphService at %s, "
         "where delegation counts up to %d times own stake",
@@ -163,7 +163,7 @@ def _warn_about_thawing_more_than_held(provisions: list[dict]) -> None:
     a slash, so its figures can drift apart.
     """
     odd = [
-        for_log(_related_id(provision, "indexer"))
+        for_log(_indexer_of(provision))
         for provision in provisions
         if _available(provision, "tokensProvisioned", "tokensThawing") < 0
         or _available(provision, "delegatedTokens", "delegatedThawingTokens") < 0
@@ -192,12 +192,20 @@ def _amount(entity: dict, field: str) -> int:
     )
 
 
-def _related_id(provision: dict, relation: str) -> str:
-    """The id of the indexer or data service a provision belongs to; raises when it has none."""
-    related = provision.get(relation)
-    related_id = related.get("id") if isinstance(related, dict) else None
-    if not isinstance(related_id, str):
+def _indexer_of(provision: dict) -> str:
+    """The id of the indexer a provision belongs to; raises when it has none."""
+    return _text_id(
+        provision.get("indexer"), f"provision {for_log(provision.get('id'))} an indexer"
+    )
+
+
+def _text_id(entity: object, what: str) -> str:
+    """The id the subgraph gave an entity. Raises when it is not text, since turned into text
+    a missing id would be pushed as a row for an indexer named None.
+    """
+    entity_id = entity.get("id") if isinstance(entity, dict) else None
+    if not isinstance(entity_id, str):
         raise SubgraphResponseError(
-            f"the network subgraph gave provision {for_log(provision.get('id'))} no {relation} id"
+            f"the network subgraph gave {what} with no text id: {for_log(entity)}"
         )
-    return related_id
+    return entity_id
