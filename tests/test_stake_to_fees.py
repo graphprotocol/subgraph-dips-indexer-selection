@@ -314,6 +314,29 @@ class TestMissingStake:
         assert scored[STAKE_TO_FEES].isna().all()
         assert _score_factors(_whole(scored))["stake_to_fees"].tolist() == [1.0, 1.0, 1.0]
 
+    def test_leaving_the_factor_out_is_warned_about_once_in_10_minutes(self, caplog, monkeypatch):
+        """3 scorings in the same 10 minutes log 1 warning, and the next says 2 were held back."""
+        minute = 1_000
+        monkeypatch.setattr(indexer_selection, "_current_minute", lambda: minute)
+        table = _table([None, None], [720.0, 720.0])
+
+        with caplog.at_level(logging.WARNING):
+            for _ in range(3):
+                _scores(table.copy())
+            (first,) = _left_out_warnings(caplog)
+            minute += indexer_selection.STAKE_WARNING_MINUTES
+            _scores(table.copy())
+
+        _, second = _left_out_warnings(caplog)
+        assert first.endswith("with 0 held back since the last")
+        assert second.endswith("with 2 held back since the last")
+
+    def test_a_table_with_no_indexer_to_score_is_not_warned_about(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            _scores(_table([], []))
+
+        assert _stake_messages(caplog) == []
+
     def test_scores_without_a_stake_column_leave_it_out_too(self):
         table = pd.DataFrame({"indexer": ["A", "B"], "total_query_fees": [720.0, 720.0]})
 
@@ -580,11 +603,13 @@ class TestASelection:
         )
 
     @pytest.mark.parametrize("pushed", [WITHOUT_STAKE, DEGRADED], ids=["no-stake", "degraded"])
-    def test_with_no_stake_read_selection_carries_on_and_says_so_once(self, load, pushed, caplog):
+    def test_with_no_stake_read_selection_carries_on_and_says_so(self, load, pushed, caplog):
+        """Every request would repeat the warning, so 2 selections log it once between them."""
         client = load(pushed)
 
         with caplog.at_level(logging.WARNING):
             record = _select(client, max_grt_per_30_days=CEILING)
+            _select(client, max_grt_per_30_days=CEILING)
 
         assert len(record["final_group"]) == 2
         assert _recorded(record) == {A: 1.0, B: 1.0, C: 1.0}
@@ -592,7 +617,7 @@ class TestASelection:
         assert record["stake_to_fees_left_out"] is True
         assert all(entry["weighted_score"] > 0 for entry in record["candidates"])
         (warning,) = _left_out_warnings(caplog)
-        assert DEPLOYMENT in warning
+        assert "score job" in warning
 
     def test_a_request_without_a_ceiling_is_scored_and_warned_about(self, load, caplog):
         """Every base price is 150, so 150 stands in for the ceiling: a fee of 140."""
@@ -648,24 +673,26 @@ class TestTheScoreEndpoints:
 
     @pytest.mark.parametrize("pushed", [WITHOUT_STAKE, DEGRADED], ids=["no-stake", "degraded"])
     @pytest.mark.parametrize("route", ["weighted", "get-score"])
-    def test_with_no_stake_read_the_factor_is_left_out_with_1_warning_a_request(
+    def test_with_no_stake_read_the_factor_is_left_out_and_warned_about_once(
         self, load, pushed, route, caplog
     ):
-        """The indexers are priced on 2 chains, each scored on its own, but 1 request warns
-        once, naming both."""
+        """The indexers are priced on 2 chains, each scored on its own, and the request is made
+        twice, but the warning is logged once."""
         client = load(pushed)
 
         with caplog.at_level(logging.WARNING):
-            if route == "weighted":
-                entry = _chain_entries(client)[A]
-            else:
-                entry = client.post("/get-score", json={"indexer_id": A}).json()["chains"][CHAIN]
+            for _ in range(2):
+                if route == "weighted":
+                    entry = _chain_entries(client)[A]
+                else:
+                    reply = client.post("/get-score", json={"indexer_id": A})
+                    entry = reply.json()["chains"][CHAIN]
 
         assert entry["factors"]["stake_to_fees"] == 1.0
         assert "stake_to_fees" not in entry["components"]
         assert entry["weighted_score"] > 0
         (warning,) = _left_out_warnings(caplog)
-        assert CHAIN in warning and OTHER_CHAIN in warning
+        assert "score job" in warning
 
 
 def test_wei_stakes_pushed_to_the_service_are_scored_in_grt(load):

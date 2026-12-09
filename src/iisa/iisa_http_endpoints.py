@@ -1834,13 +1834,10 @@ def _priced_chains(history: pd.DataFrame) -> list[str]:
 def _chain_scores(
     history: pd.DataFrame, chains: list[str], indexer_id: Optional[str] = None
 ) -> dict[str, dict[str, ChainScore]]:
-    """Scores by indexer, then by chain, each chain scored like a selection with no budget.
-    The chains where stake-to-fees had to be left out are named in 1 warning.
-    """
+    """Scores by indexer, then by chain, each chain scored like a selection with no budget."""
     from .indexer_selection import _normalize_metrics
 
     scores: dict[str, dict[str, ChainScore]] = {}
-    without_stake: list[str] = []
     for chain in chains:
         pool, _ = _filter_by_price(history, chain, None)
         # _filter_by_price skips its checks on data without DIPs columns, so drop indexers that
@@ -1849,27 +1846,9 @@ def _chain_scores(
         if pool.empty:
             continue
         normalized = _normalize_metrics(_enrich_for_chain(pool, chain))
-        if normalized[cols.NORM_STAKE_TO_FEES].isna().all():
-            without_stake.append(chain)
         for row_indexer, score in _scores_by_indexer(normalized, chain, indexer_id).items():
             scores.setdefault(row_indexer, {})[chain] = score
-    if without_stake:
-        logger.warning(
-            "Stake-to-fees is left out of the scores on %d chain(s), where no indexer has a "
-            "stake reading, so every indexer there counts as 1 on it and is scored on the "
-            "other 4 factors. %s Chains: %s",
-            len(without_stake),
-            _CHECK_THE_JOBS_STAKE,
-            ", ".join(_log_safe(chain, 40) for chain in without_stake[:10]),
-        )
     return scores
-
-
-# What an operator should look at when the loaded scores hold no stake reading.
-_CHECK_THE_JOBS_STAKE = (
-    "Check the score job's last run: one that could not read stake, or its fallback run, "
-    "sends none."
-)
 
 
 @app.get(
@@ -2931,15 +2910,6 @@ def _selection_response(selection: _Selection, processor: IndexerSelector) -> Se
     request = selection.request
     _log_selection_reasoning(processor, request.deployment_id)
     _warn_about_stale_picks(request, processor.current_group, selection.stale)
-    if processor.stake_to_fees_left_out:
-        logger.warning(
-            "deployment=%s chain=%s stake-to-fees is left out of this selection: no indexer "
-            "that sets the scale has a stake reading, so every candidate counts as 1 on it and "
-            "is ranked on the other 4 factors. %s",
-            request.deployment_id,
-            request.chain_id,
-            _CHECK_THE_JOBS_STAKE,
-        )
     selected = _build_selected_indexers(
         list(processor.current_group), selection.history, request.chain_id
     )

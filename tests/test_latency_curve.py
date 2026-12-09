@@ -34,6 +34,12 @@ def _latency_scores(**columns) -> list[float]:
     return _normalize_metrics(pd.DataFrame(columns))[NORM_LAT_LIN_REG_COEFFICIENT].tolist()
 
 
+def _latency_warnings(caplog) -> list[str]:
+    """The warnings about latency. These tables hold no stake, which has a warning of its own."""
+    messages = [record.getMessage() for record in caplog.records]
+    return [message for message in messages if "latency" in message]
+
+
 class TestCurve:
     def test_the_constants_are_the_agreed_ones(self):
         assert (LATENCY_MIDPOINT_MS, LATENCY_WIDTH_MS, LATENCY_FLOOR_SCORE) == (250, 80, 0.001)
@@ -69,7 +75,7 @@ class TestCurve:
             )
 
         assert scores == pytest.approx([0.96, 0.04], abs=0.01)
-        assert caplog.records == []
+        assert _latency_warnings(caplog) == []
 
 
 class TestOlderJob:
@@ -80,7 +86,7 @@ class TestOlderJob:
             scores = _latency_scores(**{NORM_LAT_LIN_REG_COEFFICIENT: [0.2, 0.9]})
 
         assert scores == [0.2, 0.9]
-        (warning,) = [r.getMessage() for r in caplog.records]
+        (warning,) = _latency_warnings(caplog)
         assert "latency_ms" in warning
         # Whoever is on call should look at the score job's last run first.
         assert "without GeoIP" in warning
@@ -97,7 +103,7 @@ class TestOlderJob:
                 monkeypatch.setattr(indexer_selection, "_current_minute", lambda m=minute: m)
                 _latency_scores(**{NORM_LAT_LIN_REG_COEFFICIENT: [0.5]})
 
-        messages = [r.getMessage() for r in caplog.records]
+        messages = _latency_warnings(caplog)
         assert len(messages) == 2
         assert "2 held back" in messages[1]
 
@@ -139,4 +145,4 @@ class TestLoadedScores:
 
         assert "latency_ms" not in loaded.columns
         assert scores == [0.5, 0.5]
-        assert len(caplog.records) == 1
+        assert len(_latency_warnings(caplog)) == 1

@@ -1175,12 +1175,14 @@ def _score_stake_to_fees(
     """Each row's stake-to-fees score: its stake over its fees for 28 days (see _fees_counted),
     placed on a log scale from the contract minimum to the best ratio (see _score_ratios). An
     indexer with no stake reading scores 0, with a warning. When no row that sets the scale has
-    one, every row is NaN: the factor is left out and counts as 1 (see _score_factors), which
-    the caller reports, since scoring runs more than once for 1 request.
+    one, every row is NaN: the factor is left out and counts as 1 (see _score_factors), with a
+    warning of its own.
     """
     stake = _stake_readings(merged)
     sets_scale = pd.Series(True, index=merged.index) if scale_rows is None else scale_rows
     if not stake[sets_scale].notna().any():
+        if sets_scale.any():
+            _warn_about_leaving_stake_to_fees_out()
         return pd.Series(np.nan, index=merged.index)
     _warn_about_missing_stake(merged, stake.isna())
     agreement_fee = _agreement_fee(merged, price_ceiling, sets_scale)
@@ -1208,6 +1210,24 @@ def _stake_readings(merged: pd.DataFrame) -> pd.Series:
 def holds_stake_reading(scores: pd.DataFrame) -> bool:
     """Whether the scores hold a stake reading for at least 1 indexer (see _stake_readings)."""
     return bool(_stake_readings(scores).notna().any())
+
+
+def _warn_about_leaving_stake_to_fees_out() -> None:
+    """Warn, at most once in STAKE_WARNING_MINUTES, that stake-to-fees is left out because no
+    indexer that sets the scale has a stake reading. Every selection and score read would
+    otherwise repeat it for as long as the loaded scores hold no stake.
+    """
+    held_back = _STAKE_WARNINGS.allow("left_out", _current_minute())
+    if held_back is None:
+        return
+    logger.warning(
+        "Stake-to-fees is left out of scoring, as no indexer that sets the scale has a stake "
+        "reading: every candidate counts as 1 on it and is ranked on the other 4 factors. "
+        "Check the score job's last run: one that could not read stake, or its fallback run, "
+        "sends none. Logged at most once every %d minutes, with %d held back since the last",
+        STAKE_WARNING_MINUTES,
+        held_back,
+    )
 
 
 def _warn_about_missing_stake(merged: pd.DataFrame, missing: pd.Series) -> None:
