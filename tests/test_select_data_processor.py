@@ -1421,14 +1421,14 @@ class TestNormalizeMetrics:
         ]
 
         # Check for normalization results where input values are the same. A stake of 1,000
-        # over the fee of about 933 that a base price of 1,000 gives is under the contract
-        # minimum stake-to-fees ratio, so each scores 0.
+        # wei is next to no GRT, so no stake-to-fees ratio is above the contract minimum and
+        # the factor is left out.
         for column in norm_columns:
             if column in [
                 "norm_stake_to_fees",
             ]:
-                assert (result[column] == 0).all(), (
-                    f"Column {column} is not 0 for identical input values"
+                assert result[column].isna().all(), (
+                    f"Column {column} is not left out for identical input values"
                 )
 
             elif column in [
@@ -1466,8 +1466,12 @@ class TestNormalizeMetrics:
         sample_df.loc[:, :] = -1
         result = _normalize_metrics(sample_df)
 
-        # Check that the function handles all negative values as expected
-        norm_columns = [col for col in result.columns if col.startswith("norm_")]
+        # Check that the function handles all negative values as expected. No stake-to-fees
+        # ratio is above the contract minimum, so that factor is left out.
+        assert result["norm_stake_to_fees"].isna().all()
+        norm_columns = [
+            col for col in result.columns if col.startswith("norm_") and col != "norm_stake_to_fees"
+        ]
 
         for col in norm_columns:
             assert result[col].between(0, 1).all(), (

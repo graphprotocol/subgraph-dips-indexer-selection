@@ -6,6 +6,7 @@ price ceiling turned from 30 days into 28. The score is 0 at the contract minimu
 ratio and 1 at the best ratio among the indexers the request can keep or pick, on a log scale
 between them. An indexer with no stake reading scores 0, unless no indexer that sets the scale
 has one: the factor is then left out and counts as 1, so selection carries on with the other 4.
+It is left out too when none of them has a ratio above the contract minimum.
 """
 
 import logging
@@ -97,25 +98,59 @@ class TestTheFormula:
 
         assert _scores(table) == pytest.approx([0.0, 1.0])
 
-    @pytest.mark.parametrize("best_stake", [10_000.0, 8_000.0], ids=["at", "below"])
-    def test_everyone_scores_0_when_the_best_ratio_is_at_or_below_the_minimum(
-        self, best_stake, caplog
+    @pytest.mark.parametrize(("best_stake", "best"), [(10_000.0, "10"), (8_000.0, "8")])
+    def test_the_factor_is_left_out_when_no_ratio_is_above_the_minimum(
+        self, best_stake, best, caplog
     ):
+        """Fees are 1,000 each, so the best ratio is 10 or 8 and the factor can tell nobody
+        apart. Scoring everyone 0 on it would total everyone 0."""
         table = _table([best_stake, 5_000.0], [720.0, 720.0])
 
         with caplog.at_level(logging.WARNING):
-            scores = _scores(table)
+            scored = _normalize_metrics(table, price_ceiling=CEILING)
 
-        assert scores == [0.0, 0.0]
-        (warning,) = _stake_messages(caplog)
-        assert "contract minimum stake-to-fees ratio" in warning
+        assert scored[STAKE_TO_FEES].isna().all()
+        assert _score_factors(_whole(scored))["stake_to_fees"].tolist() == [1.0, 1.0]
+        (warning,) = _left_out_warnings(caplog)
+        assert f"is {best}, not above the contract minimum stake-to-fees ratio of 10" in warning
+        assert "stake reading" not in warning
+
+    def test_only_the_indexers_that_set_the_scale_can_keep_the_factor_in(self):
+        """C's ratio of 1,000 is above the minimum, but C can't be picked, and A's 8 and B's
+        5 are not."""
+        table = _table([8_000.0, 5_000.0, 1_000_000.0], [720.0, 720.0, 720.0])
+        sets_scale = pd.Series([True, True, False])
+
+        scored = _normalize_metrics(table, price_ceiling=CEILING, scale_rows=sets_scale)
+
+        assert scored[STAKE_TO_FEES].isna().all()
+
+    def test_a_ratio_without_limit_counts_as_above_the_minimum(self, caplog):
+        """A has no fees at all, so its ratio has no limit: it scores 1 and the factor stays
+        in, while B's ratio of 5 scores 0."""
+        table = _table([100.0, 5_000.0], [0.0, 1_000.0])
+
+        with caplog.at_level(logging.WARNING):
+            scores = _scores(table, price_ceiling=0.0)
+
+        assert scores == [1.0, 0.0]
+        assert _stake_messages(caplog) == []
 
     def test_that_warning_is_not_repeated_on_the_next_request(self, caplog):
         with caplog.at_level(logging.WARNING):
             _scores(_table([8_000.0, 5_000.0], [720.0, 720.0]))
             _scores(_table([8_000.0, 5_000.0], [720.0, 720.0]))
 
-        assert len(_stake_messages(caplog)) == 1
+        assert len(_left_out_warnings(caplog)) == 1
+
+    def test_each_reason_for_leaving_it_out_has_its_own_warning(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            _scores(_table([None, None], [720.0, 720.0]))
+            _scores(_table([8_000.0, 5_000.0], [720.0, 720.0]))
+
+        no_reading, no_ratio = _left_out_warnings(caplog)
+        assert "stake reading" in no_reading and "best stake-to-fees ratio" not in no_reading
+        assert "best stake-to-fees ratio" in no_ratio and "stake reading" not in no_ratio
 
 
 class TestStakeIsPushedInWei:
@@ -367,14 +402,16 @@ class TestMissingStake:
         assert scored[STAKE_TO_FEES].isna().all()
 
     def test_a_stake_of_0_that_was_read_is_a_reading(self, caplog):
-        """Every stake was read as 0, so the best ratio is under the minimum: all score 0."""
+        """Every stake was read as 0, so the factor is left out for the best ratio of 0, not
+        for want of a stake reading."""
         table = _table([0.0, 0.0], [720.0, 720.0], stake_read_at=["2026-12-01T09:00:00Z"] * 2)
 
         with caplog.at_level(logging.WARNING):
             scores = _scores(table)
 
-        assert scores == [0.0, 0.0]
-        assert len(_stake_messages(caplog)) == 1
+        assert all(math.isnan(score) for score in scores)
+        (warning,) = _stake_messages(caplog)
+        assert "best stake-to-fees ratio" in warning and "stake reading" not in warning
 
     def test_a_pushed_score_is_never_used_in_place_of_the_formula(self):
         table = _table([100_000.0, 1_000_000.0], [720.0, 720.0], norm_stake_to_fees=[0.9, 0.1])
@@ -521,6 +558,12 @@ MEASURED = [
     _pushed(B, 1_000_000.0, 720.0),
     _pushed(C, 100_000.0, 9_720.0),
 ]
+# Ratios of 4, 8 and 6 under the ceiling of 300: none above the contract minimum of 10.
+TOO_LITTLE_STAKE = [
+    _pushed(A, 4_000.0, 720.0),
+    _pushed(B, 8_000.0, 720.0),
+    _pushed(C, 6_000.0, 720.0),
+]
 # What the score job sends when it could not read stake: no stake, fees or read time.
 WITHOUT_STAKE = [_pushed(indexer, None, None) for indexer in (A, B, C)]
 # What its last-resort fallback sends: every stake and fee 0, no read time, its own 0.5.
@@ -574,7 +617,7 @@ def _chain_entries(client: TestClient) -> dict[str, dict[str, Any]]:
 
 
 def _left_out_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [m for m in _stake_messages(caplog) if "no indexer" in m and "stake reading" in m]
+    return [m for m in _stake_messages(caplog) if "left out" in m]
 
 
 class TestASelection:
@@ -618,6 +661,21 @@ class TestASelection:
         assert all(entry["weighted_score"] > 0 for entry in record["candidates"])
         (warning,) = _left_out_warnings(caplog)
         assert "score job" in warning
+
+    def test_with_no_ratio_above_the_minimum_selection_carries_on_and_says_so(self, load, caplog):
+        """Fees are 1,000 each with this agreement's 280, so the ratios are 4, 8 and 6."""
+        client = load(TOO_LITTLE_STAKE)
+
+        with caplog.at_level(logging.WARNING):
+            record = _select(client, max_grt_per_30_days=CEILING)
+
+        assert len(record["final_group"]) == 2
+        assert _recorded(record) == {A: 1.0, B: 1.0, C: 1.0}
+        assert _recorded(record, "components") == {A: None, B: None, C: None}
+        assert record["stake_to_fees_left_out"] is True
+        assert all(entry["weighted_score"] > 0 for entry in record["candidates"])
+        (warning,) = _left_out_warnings(caplog)
+        assert "is 8, not above the contract minimum stake-to-fees ratio of 10" in warning
 
     def test_a_request_without_a_ceiling_is_scored_and_warned_about(self, load, caplog):
         """Every base price is 150, so 150 stands in for the ceiling: a fee of 140."""
@@ -693,6 +751,15 @@ class TestTheScoreEndpoints:
         assert entry["weighted_score"] > 0
         (warning,) = _left_out_warnings(caplog)
         assert "score job" in warning
+
+    def test_with_no_ratio_above_the_minimum_the_factor_is_left_out(self, load):
+        """Every base price is 150, so this agreement's fee is 140 and the best ratio, B's, is
+        8,000 over 860: about 9.3."""
+        entry = _chain_entries(load(TOO_LITTLE_STAKE))[B]
+
+        assert entry["factors"]["stake_to_fees"] == 1.0
+        assert "stake_to_fees" not in entry["components"]
+        assert entry["weighted_score"] > 0
 
 
 def test_wei_stakes_pushed_to_the_service_are_scored_in_grt(load):

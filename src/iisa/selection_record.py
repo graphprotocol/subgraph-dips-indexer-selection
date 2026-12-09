@@ -264,9 +264,10 @@ class SelectionRecord(BaseModel):
     )
     stake_to_fees_left_out: bool = Field(
         default=False,
-        description="True when no indexer that set the scale had a stake reading, so "
-        "stake_to_fees was left out: every candidate counts as 1 on it among its factors and "
-        "has no such component.",
+        description="True when stake_to_fees was left out of this selection: no indexer that "
+        "set the scale had a stake reading, or none had a stake-to-fees ratio above the "
+        "contract minimum. Every candidate then counts as 1 on it among its factors and has "
+        "no such component.",
     )
     final_group: list[str] = Field(description="The indexers the reply names, in its order.")
     decentralisation: Optional[RecordedDecentralisation] = Field(

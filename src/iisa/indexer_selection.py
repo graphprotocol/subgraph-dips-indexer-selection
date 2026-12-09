@@ -377,8 +377,9 @@ class IndexerSelector:
 
     @property
     def stake_to_fees_left_out(self) -> bool:
-        """Whether, as the selection ended, no indexer that set the scale had a stake reading,
-        so stake-to-fees was left out and every candidate counted as 1 on it.
+        """Whether, as the selection ended, stake-to-fees was left out and every candidate
+        counted as 1 on it: no indexer that set the scale had a stake reading, or none had a
+        stake-to-fees ratio above the contract minimum.
         """
         scores = self.data.get(NORM_STAKE_TO_FEES)
         return scores is not None and len(scores) > 0 and bool(scores.isna().all())
@@ -957,9 +958,9 @@ _STAKE_WARNINGS = LogLimit(STAKE_WARNING_MINUTES)
 # The most indexers 1 such warning names; those left over are named by the warnings after it.
 STAKE_WARNING_NAMES = 20
 
-# Norm columns left missing rather than scored 0 when there is nothing to score, so the total
-# leaves them out and they count as 1: freshness, on a chain whose checks don't yet cover 7
-# days, and stake-to-fees, when no indexer that sets the scale has a stake reading.
+# Norm columns left missing rather than scored 0 when there is nothing to score, so they count
+# as 1 in the total: freshness, on a chain whose checks don't yet cover 7 days, and stake-to-fees,
+# when no indexer that sets the scale has a stake reading or a ratio above the contract minimum.
 _LEFT_OUT_WHEN_MISSING = frozenset({"norm_freshness", NORM_STAKE_TO_FEES})
 
 # A normaliser takes a metric's values and, optionally, a mask of the rows whose values set its
@@ -1175,19 +1176,25 @@ def _score_stake_to_fees(
     """Each row's stake-to-fees score: its stake over its fees for 28 days (see _fees_counted),
     placed on a log scale from the contract minimum to the best ratio (see _score_ratios). An
     indexer with no stake reading scores 0, with a warning. When no row that sets the scale has
-    one, every row is NaN: the factor is left out and counts as 1 (see _score_factors), with a
-    warning of its own.
+    a stake reading, or none has a ratio above the minimum, every row is NaN: the factor is
+    left out and counts as 1 (see _score_factors), with a warning saying which.
     """
     stake = _stake_readings(merged)
     sets_scale = pd.Series(True, index=merged.index) if scale_rows is None else scale_rows
+    left_out = pd.Series(np.nan, index=merged.index)
     if not stake[sets_scale].notna().any():
         if sets_scale.any():
-            _warn_about_leaving_stake_to_fees_out()
-        return pd.Series(np.nan, index=merged.index)
-    _warn_about_missing_stake(merged, stake.isna())
+            _warn_about_leaving_stake_to_fees_out("no_stake", _NO_STAKE_READING)
+        return left_out
     agreement_fee = _agreement_fee(merged, price_ceiling, sets_scale)
     fees = _fees_counted(merged, agreement_fee, dips_fees or {}, members, stake.notna())
     ratios = _stake_to_fees_ratios(stake, fees)
+    best = float(ratios[sets_scale].max())
+    if not best > CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO:
+        why = _no_ratio_above_minimum(best, agreement_fee)
+        _warn_about_leaving_stake_to_fees_out("best_ratio", why)
+        return left_out
+    _warn_about_missing_stake(merged, stake.isna())
     return _score_ratios(ratios, sets_scale).mask(stake.isna(), 0.0)
 
 
@@ -1212,19 +1219,35 @@ def holds_stake_reading(scores: pd.DataFrame) -> bool:
     return bool(_stake_readings(scores).notna().any())
 
 
-def _warn_about_leaving_stake_to_fees_out() -> None:
-    """Warn, at most once in STAKE_WARNING_MINUTES, that stake-to-fees is left out because no
-    indexer that sets the scale has a stake reading. Every selection and score read would
-    otherwise repeat it for as long as the loaded scores hold no stake.
+# The 2 reasons stake-to-fees is left out of a scoring, as its warning gives them.
+_NO_STAKE_READING = (
+    "no indexer that sets the scale has a stake reading. Check the score job's last run: one "
+    "that could not read stake, or its fallback run, sends none."
+)
+
+
+def _no_ratio_above_minimum(best: float, agreement_fee: float) -> str:
+    return (
+        f"the best stake-to-fees ratio among the indexers that set the scale is {best:.4g}, "
+        "not above the contract minimum stake-to-fees ratio of "
+        f"{CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO}, so it can tell no candidate apart. This "
+        f"agreement's fee was counted as {agreement_fee:.4g} GRT."
+    )
+
+
+def _warn_about_leaving_stake_to_fees_out(reason: str, why: str) -> None:
+    """Warn that stake-to-fees is left out of a scoring and why, at most once for each reason
+    in STAKE_WARNING_MINUTES. Every selection and score read would otherwise repeat it for as
+    long as the cause lasts.
     """
-    held_back = _STAKE_WARNINGS.allow("left_out", _current_minute())
+    held_back = _STAKE_WARNINGS.allow(f"left_out:{reason}", _current_minute())
     if held_back is None:
         return
     logger.warning(
-        "Stake-to-fees is left out of scoring, as no indexer that sets the scale has a stake "
-        "reading: every candidate counts as 1 on it and is ranked on the other 4 factors. "
-        "Check the score job's last run: one that could not read stake, or its fallback run, "
-        "sends none. Logged at most once every %d minutes, with %d held back since the last",
+        "Stake-to-fees is left out of scoring: %s Every candidate counts as 1 on it and is "
+        "ranked on the other 4 factors. Logged at most once every %d minutes, with %d held "
+        "back since the last",
+        why,
         STAKE_WARNING_MINUTES,
         held_back,
     )
@@ -1346,8 +1369,8 @@ def _score_ratios(ratios: pd.Series, sets_scale: pd.Series) -> pd.Series:
     """Score each stake-to-fees ratio as log(ratio / minimum) / log(best / minimum), held to
     [0, 1]: 0 at the contract minimum or below, 1 at the best or above. The best is the highest
     finite ratio among the rows that set the scale, or among all rows when none of theirs is
-    finite. When it is at or below the minimum, everyone scores 0, with a warning. An infinite
-    ratio always scores 1. A missing ratio is the caller's to score.
+    finite. An infinite ratio always scores 1, and beside one a best at or below the minimum
+    scores every finite ratio 0. A missing ratio is the caller's to score.
     """
     minimum = CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO
     finite = pd.Series(np.isfinite(ratios), index=ratios.index)
@@ -1358,28 +1381,7 @@ def _score_ratios(ratios: pd.Series, sets_scale: pd.Series) -> pd.Series:
     if best > minimum:
         steps = np.log(ratios.clip(lower=minimum) / minimum) / math.log(best / minimum)
         return cast(pd.Series, steps.clip(upper=1.0))
-    if not scale.empty:
-        _warn_about_best_ratio(best)
     return pd.Series(0.0, index=ratios.index).mask(ratios == np.inf, 1.0)
-
-
-def _warn_about_best_ratio(best: float) -> None:
-    """Warn, at most once in STAKE_WARNING_MINUTES, that every candidate scores 0 on
-    stake-to-fees, and so totals 0, because the best ratio is no higher than the minimum.
-    """
-    held_back = _STAKE_WARNINGS.allow("best_ratio", _current_minute())
-    if held_back is None:
-        return
-    logger.warning(
-        "Every candidate scores 0 on stake-to-fees, and so totals 0: the best stake-to-fees "
-        "ratio among the indexers that set the scale is %.4g, at or below the contract minimum "
-        "stake-to-fees ratio of %s. Logged at most once every %d minutes, with %d held back "
-        "since the last",
-        best,
-        CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO,
-        STAKE_WARNING_MINUTES,
-        held_back,
-    )
 
 
 def _normalize_base_price_per_epoch(

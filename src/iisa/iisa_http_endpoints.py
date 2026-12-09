@@ -450,11 +450,11 @@ class ChainScore(BaseModel):
     factors (uptime, freshness, quality, value and stake_to_fees), and components are the parts
     they are made from. Freshness is left out of components, and counts as 1 among the factors,
     on a chain whose checks don't yet cover 7 days or have stopped counting; so is stake_to_fees
-    when no indexer there has a stake reading. Scored against every indexer that supports the
-    chain and has priced it, as selection does before it applies a request's budget, blocklist
-    and expected fees: with no budget, this agreement's fee comes from the chain's middle base
-    price. queries is the indexer's queries on the chain from the score job's queries_by_chain,
-    null when the job sent none, so a reader can weigh its chain totals into 1 number.
+    when no indexer there has a stake reading or a ratio above the contract minimum. Scored
+    against every indexer that supports the chain and has priced it, as selection does before a
+    request's budget, blocklist and expected fees: with no budget, this agreement's fee comes
+    from the chain's middle base price. queries is the indexer's queries on the chain from the
+    score job's queries_by_chain, null when the job sent none, to weigh its chain totals by.
     """
 
     weighted_score: Optional[float] = None
