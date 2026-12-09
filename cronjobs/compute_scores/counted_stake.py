@@ -51,11 +51,15 @@ query($first: Int!, $lastId: String!, $block: Int!) {
 """
 
 PROVISIONS_QUERY = """
-query($first: Int!, $lastId: String!, $block: Int!) {
-  provisions(first: $first, where: { id_gt: $lastId }, orderBy: id, block: { number: $block }) {
+query($first: Int!, $lastId: String!, $block: Int!, $dataService: String!) {
+  provisions(
+    first: $first
+    where: { id_gt: $lastId, dataService: $dataService }
+    orderBy: id
+    block: { number: $block }
+  ) {
     id
     indexer { id }
-    dataService { id }
     tokensProvisioned
     tokensThawing
     delegatedTokens
@@ -86,10 +90,9 @@ def read_counted_stake(url: str) -> dict[str, int]:
     )
     if not indexers:
         raise SubgraphResponseError("network subgraph returned no indexer records")
-    provisions = paginate_subgraph_query(
-        url, PROVISIONS_QUERY, entity="provisions", variables=at_block
+    to_service = paginate_subgraph_query(
+        url, PROVISIONS_QUERY, entity="provisions", variables={**at_block, "dataService": service}
     )
-    to_service = [p for p in provisions if _related_id(p, "dataService") == service]
     if not to_service:
         # Far likelier a copy of the subgraph that is behind than a network where no indexer can
         # collect fees, and it would give every indexer a stake of 0.

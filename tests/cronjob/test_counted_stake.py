@@ -60,7 +60,8 @@ def _provision(
     }
 
 
-PAGING = ("first: $first", "where: { id_gt: $lastId }", "orderBy: id")
+PAGING = ("first: $first", "id_gt: $lastId", "orderBy: id")
+TO_1_SERVICE = "dataService: $dataService"
 AT_BLOCK = "block: { number: $block }"
 # The fake subgraph's latest block before its first request. Every request moves it on by 1.
 HEAD = 250_000_000
@@ -78,10 +79,10 @@ def _reply(body: dict[str, Any]) -> MagicMock:
 class FakeSubgraph:
     """Stands in for the network subgraph behind a gateway. Its latest block moves on by 1 with
     every request, and _meta reports it. A paged query is answered from the entities held, in
-    id order from the cursor and with only the fields the query names. A query that names no
-    block may be answered by a copy that is behind, which holds `behind` in place of the
-    entities of the same name. `pages` counts the requests, and `asked_at` lists the block
-    each page named.
+    id order from the cursor, with only the fields the query names and, where it names a data
+    service, only the rows that belong to it. A query that names no block may be answered by a
+    copy that is behind, which holds `behind` in place of the entities of the same name.
+    `pages` counts the requests, and `asked_at` lists the block each page named.
     """
 
     def __init__(
@@ -117,7 +118,10 @@ class FakeSubgraph:
         if block is not None and (self.named_block_is_missing or block > self.head):
             return _reply({"errors": [{"message": MISSING_BLOCK}]})
         held = self.entities if block is not None else {**self.entities, **self.behind}
-        after_cursor = [row for row in held[entity] if row["id"] > variables["lastId"]]
+        rows = held[entity]
+        if TO_1_SERVICE in query:
+            rows = [row for row in rows if row["dataService"]["id"] == variables["dataService"]]
+        after_cursor = [row for row in rows if row["id"] > variables["lastId"]]
         page = sorted(after_cursor, key=lambda row: row["id"])[: variables["first"]]
         asked_for = [
             {field: value for field, value in row.items() if re.search(rf"\b{field}\b", query)}
@@ -244,6 +248,18 @@ class TestWhichProvisionCounts:
         stake = _read(FakeSubgraph([A, B], provisions, [_service(), other]))
 
         assert _grt(stake) == {A: 1_000_000, B: 0}
+
+    def test_only_provisions_to_subgraph_service_are_asked_for(self):
+        """2,300 provisions go to another data service. The subgraph is asked only for those to
+        SubgraphService, so the 1 there is comes back in 1 page."""
+        other = _service(OTHER_SERVICE, ratio=None, stake_to_fees="0")
+        elsewhere = [
+            _provision(f"0x{number:040x}", 1, service=OTHER_SERVICE) for number in range(1, 2_301)
+        ]
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000), *elsewhere], [_service(), other])
+
+        assert _grt(_read(subgraph)) == {A: 1_000_000}
+        assert subgraph.pages["provisions"] == 1
 
     def test_every_provision_is_read_when_they_fill_more_than_1_page(self):
         """2,300 indexers, each with a provision of its own size: 3 pages of up to 1,000."""
