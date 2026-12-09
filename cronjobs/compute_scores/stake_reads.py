@@ -1,10 +1,10 @@
 """When each run read stake from the network subgraph, and reusing an earlier run's reading.
 
-A stake answer is indexed by indexer and holds the slashable stake, the query fees from the
-replay, their ratio, and the time the stake was read, which the scores carry to iisa. When a
-run cannot read stake it may reuse what an earlier run read: stake and fees barely move in a
-day, so a reading a day or 2 old is closer to the truth than leaving the heaviest selection
-signal the same for every indexer.
+A stake answer is indexed by indexer and holds the stake counted_stake reads, the query fees
+from the replay, their ratio, and the time the stake was read, which the scores carry to iisa.
+When a run cannot read stake it may reuse what an earlier run read: stake and fees barely move
+in a day, so a reading a day or 2 old is closer to the truth than leaving the heaviest
+selection signal the same for every indexer.
 """
 
 import logging
@@ -46,7 +46,7 @@ def no_stake() -> pd.DataFrame:
 
 
 def stake_to_fees(stake: pd.Series, fees: pd.Series) -> pd.Series:
-    """Slashable stake over query fees; an indexer with no fees gets NaN, not infinity."""
+    """Stake over query fees; an indexer with no fees gets NaN, not infinity."""
     return stake / fees.replace(0.0, float("nan"))
 
 

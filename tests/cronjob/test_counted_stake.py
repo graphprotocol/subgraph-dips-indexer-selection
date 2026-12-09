@@ -1,0 +1,302 @@
+"""The stake the score job pushes is the stake the contract counts when an indexer collects fees
+through SubgraphService: the indexer's own stake in its provision to SubgraphService, plus the
+stake delegated to that provision up to the delegation ratio times its own stake. Tokens that are
+thawing count on neither side. The job reads it from the network subgraph, where SubgraphService
+is the 1 data service with a stake-to-fees ratio set.
+"""
+
+import logging
+import os
+import re
+import sys
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pytest
+
+jobs_path = Path(__file__).parents[2] / "cronjobs" / "compute_scores"
+sys.path.insert(0, str(jobs_path))
+
+from counted_stake import read_counted_stake  # noqa: E402
+from redpanda import RedpandaProvider  # noqa: E402
+
+WEI = 10**18
+SUBGRAPH_SERVICE = "0x" + "5e" * 20
+OTHER_SERVICE = "0x" + "07" * 20
+A, B = ("0x" + letter * 40 for letter in "ab")
+NOW = datetime(2026, 11, 11, 11, 30, tzinfo=timezone.utc)
+STAKE = "last_known_slashable_stake"
+
+
+def _service(
+    address: str = SUBGRAPH_SERVICE, ratio: Optional[int] = 16, stake_to_fees: str = "10"
+) -> dict[str, Any]:
+    """A data service as the network subgraph lists it. Its stake-to-fees ratio is above 0 only
+    for SubgraphService, the only data service that sets one."""
+    return {"id": address, "delegationRatio": ratio, "stakeToFeesRatio": stake_to_fees}
+
+
+def _provision(
+    indexer: str,
+    tokens: int,
+    thawing: int = 0,
+    delegated: int = 0,
+    delegated_thawing: int = 0,
+    service: str = SUBGRAPH_SERVICE,
+) -> dict[str, Any]:
+    """An indexer's provision to a data service. Amounts are given in GRT and held in wei."""
+    return {
+        "id": f"{indexer}-{service}",
+        "indexer": {"id": indexer},
+        "dataService": {"id": service},
+        "tokensProvisioned": str(tokens * WEI),
+        "tokensThawing": str(thawing * WEI),
+        "delegatedTokens": str(delegated * WEI),
+        "delegatedThawingTokens": str(delegated_thawing * WEI),
+    }
+
+
+PAGING = ("first: $first", "where: { id_gt: $lastId }", "orderBy: id")
+
+
+class FakeSubgraph:
+    """Stands in for the network subgraph: answers each paged query from the entities it holds,
+    in id order from the cursor and with only the fields the query names, and counts the pages
+    asked for."""
+
+    def __init__(
+        self,
+        indexers: list[str],
+        provisions: list[dict[str, Any]],
+        services: Optional[list[dict[str, Any]]] = None,
+    ) -> None:
+        self.entities = {
+            "indexers": [{"id": indexer} for indexer in indexers],
+            "provisions": provisions,
+            "dataServices": [_service()] if services is None else services,
+        }
+        self.pages: Counter[str] = Counter()
+
+    def post(self, _url: str, json: dict[str, Any], timeout: int) -> MagicMock:
+        query, variables = json["query"], json["variables"]
+        (entity,) = [name for name in self.entities if f"{name}(" in query]
+        assert all(clause in query for clause in PAGING), f"{entity} is not paged by id: {query}"
+        self.pages[entity] += 1
+        after_cursor = [row for row in self.entities[entity] if row["id"] > variables["lastId"]]
+        page = sorted(after_cursor, key=lambda row: row["id"])[: variables["first"]]
+        asked_for = [
+            {field: value for field, value in row.items() if re.search(rf"\b{field}\b", query)}
+            for row in page
+        ]
+        reply = MagicMock()
+        reply.json.return_value = {"data": {entity: asked_for}}
+        return reply
+
+
+@pytest.fixture(autouse=True)
+def no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the waits between attempts at reading the subgraph, about 30 seconds in all."""
+    monkeypatch.setattr(read_counted_stake.retry, "sleep", lambda _seconds: None)
+
+
+def _read(
+    subgraph: FakeSubgraph, fees: Optional[dict[str, float]] = None, held: Any = None
+) -> pd.DataFrame:
+    """The job's stake read at NOW, answered by subgraph, with held as the scores iisa holds."""
+    env = {
+        "REDPANDA_BOOTSTRAP_SERVERS": "localhost:9092",
+        "GRAPH_NETWORK_SUBGRAPH_URL": "http://s/",
+    }
+    with patch.dict(os.environ, env):
+        provider = RedpandaProvider()
+    provider._fees_per_indexer = fees or {}
+    with (
+        patch("subgraph.requests.post", side_effect=subgraph.post),
+        patch.object(provider, "held_scores", return_value=held),
+        patch("redpanda.utc_now", return_value=NOW),
+    ):
+        return provider.fetch_stake_to_fees()
+
+
+def _grt(stake: pd.DataFrame) -> dict[str, float]:
+    """Each indexer's pushed stake, which is in wei, as GRT."""
+    return {indexer: wei / WEI for indexer, wei in stake[STAKE].items()}
+
+
+# Own stake of 900,000 GRT: 1,000,000 provisioned less 100,000 thawing. The delegation ratio of
+# 16 lets up to 14,400,000 GRT of delegation count.
+OWN = {"tokens": 1_000_000, "thawing": 100_000}
+
+
+class TestTheFormula:
+    def test_delegation_over_the_cap_counts_up_to_the_ratio_times_own_stake(self):
+        """19,000,000 GRT of delegation is not thawing, but only 14,400,000 of it counts."""
+        provision = _provision(A, **OWN, delegated=20_000_000, delegated_thawing=1_000_000)
+
+        stake = _read(FakeSubgraph([A], [provision]))
+
+        assert _grt(stake) == {A: 15_300_000}
+        assert stake.loc[A, STAKE] == float(15_300_000 * WEI)
+
+    def test_delegation_under_the_cap_counts_in_full(self):
+        """4,000,000 GRT of delegation is not thawing, and all of it counts."""
+        provision = _provision(A, **OWN, delegated=5_000_000, delegated_thawing=1_000_000)
+
+        assert _grt(_read(FakeSubgraph([A], [provision]))) == {A: 4_900_000}
+
+    def test_the_cap_uses_the_delegation_ratio_subgraph_service_sets(self):
+        """With a ratio of 2, 1,800,000 GRT of the delegation counts."""
+        provision = _provision(A, **OWN, delegated=20_000_000)
+        subgraph = FakeSubgraph([A], [provision], [_service(ratio=2)])
+
+        assert _grt(_read(subgraph)) == {A: 2_700_000}
+
+    def test_a_delegation_ratio_of_0_counts_own_stake_only(self):
+        """The contract allows a ratio of 0, and then no delegation counts."""
+        provision = _provision(A, **OWN, delegated=20_000_000)
+        subgraph = FakeSubgraph([A], [provision], [_service(ratio=0)])
+
+        stake = _read(subgraph)
+
+        assert _grt(stake) == {A: 900_000}
+        assert stake.loc[A, "stake_read_at"] == pd.Timestamp(NOW)
+
+    def test_an_indexer_with_no_delegation_has_its_own_stake(self):
+        assert _grt(_read(FakeSubgraph([A], [_provision(A, **OWN)]))) == {A: 900_000}
+
+    def test_the_jobs_own_ratio_follows_the_counted_stake(self):
+        provision = _provision(A, **OWN, delegated=20_000_000, delegated_thawing=1_000_000)
+
+        stake = _read(FakeSubgraph([A], [provision]), fees={A: 100.0})
+
+        assert stake.loc[A, "stake_to_fees"] == float(15_300_000 * WEI) / 100.0
+
+    def test_more_thawing_than_held_counts_as_none_and_is_warned_about(self, caplog):
+        """The contract never allows it, but the subgraph does not lower thawing tokens after a
+        slash. Own stake is then 0, and so is the delegation that may count."""
+        provision = _provision(A, 100_000, thawing=150_000, delegated=5_000_000)
+
+        with caplog.at_level(logging.WARNING):
+            stake = _read(FakeSubgraph([A], [provision]))
+
+        assert _grt(stake) == {A: 0}
+        (warning,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert "thawing" in warning and A in warning
+
+
+class TestWhichProvisionCounts:
+    def test_an_indexer_with_no_provision_to_subgraph_service_gets_0_with_a_read_time(self):
+        """B cannot collect fees through SubgraphService, so its stake is a real 0."""
+        stake = _read(FakeSubgraph([A, B], [_provision(A, 1_000_000)]))
+
+        assert _grt(stake) == {A: 1_000_000, B: 0}
+        assert stake.loc[B, "stake_read_at"] == pd.Timestamp(NOW)
+
+    def test_a_provision_to_another_data_service_is_ignored(self):
+        """A has a provision to each data service and B only to the other one, which sets no
+        stake-to-fees ratio."""
+        other = _service(OTHER_SERVICE, ratio=None, stake_to_fees="0")
+        provisions = [
+            _provision(A, 1_000_000),
+            _provision(A, 7_000_000, delegated=9_000_000, service=OTHER_SERVICE),
+            _provision(B, 3_000_000, service=OTHER_SERVICE),
+        ]
+
+        stake = _read(FakeSubgraph([A, B], provisions, [_service(), other]))
+
+        assert _grt(stake) == {A: 1_000_000, B: 0}
+
+    def test_every_provision_is_read_when_they_fill_more_than_1_page(self):
+        """2,300 indexers, each with a provision of its own size: 3 pages of up to 1,000."""
+        indexers = [f"0x{number:040x}" for number in range(1, 2_301)]
+        provisions = [_provision(indexer, int(indexer, 16)) for indexer in indexers]
+        subgraph = FakeSubgraph(indexers, provisions)
+
+        stake = _read(subgraph)
+
+        assert subgraph.pages["provisions"] == 3
+        assert _grt(stake) == {indexer: int(indexer, 16) for indexer in indexers}
+
+
+class TestAFailedRead:
+    """Without exactly 1 SubgraphService and its delegation ratio the stake can't be worked out,
+    so the read counts as failed: an error is logged and an earlier reading is reused where it
+    is recent enough."""
+
+    PROBLEMS = [
+        pytest.param([], "0 data services", id="no-subgraph-service"),
+        pytest.param([_service(), _service(OTHER_SERVICE)], "2 data services", id="2-of-them"),
+        pytest.param([_service(ratio=None)], "delegation ratio of None", id="ratio-missing"),
+        pytest.param([_service(ratio=-1)], "delegation ratio of -1", id="ratio-below-0"),
+    ]
+
+    @pytest.mark.parametrize(("services", "problem"), PROBLEMS)
+    def test_the_error_log_says_which_problem_it_was(self, services, problem, caplog):
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services)
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(subgraph)
+
+        assert stake.empty
+        (error,) = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert "Failed to fetch stake data" in error.getMessage()
+        assert problem in caplog.text
+
+    @pytest.mark.parametrize(("services", "problem"), PROBLEMS)
+    def test_an_earlier_reading_is_reused_where_it_is_recent_enough(self, services, problem):
+        """iisa holds a reading from a day ago, which is under the limit of 60 hours."""
+        read_at = NOW - timedelta(hours=24)
+        row = {"indexer": A, STAKE: 5e23, "total_query_fees": 10.0}
+        held = {"scores": [{**row, "stake_read_at": read_at.isoformat()}]}
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services)
+
+        stake = _read(subgraph, held=held)
+
+        assert stake.loc[A, STAKE] == 5e23
+        assert stake.loc[A, "stake_read_at"] == pd.Timestamp(read_at)
+
+    def test_the_read_is_tried_5_times_before_it_counts_as_failed(self):
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services=[])
+
+        assert _read(subgraph).empty
+        assert subgraph.pages == {"dataServices": 5}
+
+    def test_a_later_attempt_can_still_read_the_stake(self):
+        """The gateway may first answer from an indexer whose copy of the subgraph is behind
+        and lists no SubgraphService yet."""
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services=[])
+        answer = subgraph.post
+
+        def answer_then_catch_up(*args: Any, **kwargs: Any) -> MagicMock:
+            reply = answer(*args, **kwargs)
+            subgraph.entities["dataServices"] = [_service()]
+            return reply
+
+        subgraph.post = answer_then_catch_up
+
+        assert _grt(_read(subgraph)) == {A: 1_000_000}
+        assert subgraph.pages["dataServices"] == 2
+
+    def test_a_reply_with_no_provision_to_subgraph_service_fails_the_read(self, caplog):
+        """Every indexer would get a stake of 0, which a copy of the subgraph that is behind
+        explains far better than a network where no indexer can collect fees."""
+        elsewhere = _provision(A, 1_000_000, service=OTHER_SERVICE)
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(FakeSubgraph([A], [elsewhere]))
+
+        assert stake.empty
+        assert "no provisions to SubgraphService" in caplog.text
+
+    def test_a_provision_with_an_unreadable_amount_fails_the_read_too(self, caplog):
+        provision = {**_provision(A, 1_000_000), "delegatedTokens": None}
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(FakeSubgraph([A], [provision]))
+
+        assert stake.empty
+        assert "delegatedTokens as None" in caplog.text

@@ -41,6 +41,7 @@ class _InlineExecutor(Executor):
 jobs_path = Path(__file__).parents[2] / "cronjobs" / "compute_scores"
 sys.path.insert(0, str(jobs_path))
 
+from counted_stake import read_counted_stake  # noqa: E402
 from gateway_queries_pb2 import (  # noqa: E402
     ClientQueryProtobuf,
     IndexerQueryProtobuf,
@@ -763,15 +764,32 @@ class TestFetchStakeToFees:
         return provider
 
     def _mock_subgraph_response(self, indexers: List[dict]):
-        """Build a mock requests.post that returns indexer data."""
+        """Build a mock requests.post that answers each of the stake read's 3 queries: every
+        indexer listed has a provision to SubgraphService holding its tokens, and no delegation.
+        """
+        service = {"id": "0x" + "5e" * 20, "delegationRatio": 16, "stakeToFeesRatio": "10"}
+        provisions = [
+            {
+                "id": f"{indexer['id']}-{service['id']}",
+                "indexer": {"id": indexer["id"]},
+                "dataService": {"id": service["id"]},
+                "tokensProvisioned": indexer["tokensProvisioned"],
+                "tokensThawing": indexer["tokensThawing"],
+                "delegatedTokens": "0",
+                "delegatedThawingTokens": "0",
+            }
+            for indexer in indexers
+        ]
+        listed = [{"id": indexer["id"]} for indexer in indexers]
+        entities = {"dataServices": [service], "indexers": listed, "provisions": provisions}
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {"data": {"indexers": indexers}}
+        response.json.return_value = {"data": entities}
         response.raise_for_status = MagicMock()
         return response
 
     def test_computes_ratio_from_stake_and_fees(self):
-        """stake_to_fees = (stakedTokens - lockedTokens) / total_fees."""
+        """With no delegation, stake_to_fees = (tokens provisioned - tokens thawing) / fees."""
         # Arrange
         provider = self._build_provider_with_fees(
             {
@@ -781,8 +799,8 @@ class TestFetchStakeToFees:
         )
 
         subgraph_indexers = [
-            {"id": EXPECTED_INDEXER, "stakedTokens": "1000000", "lockedTokens": "0"},
-            {"id": EXPECTED_INDEXER2, "stakedTokens": "500000", "lockedTokens": "100000"},
+            {"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"},
+            {"id": EXPECTED_INDEXER2, "tokensProvisioned": "500000", "tokensThawing": "100000"},
         ]
 
         # Act
@@ -803,7 +821,7 @@ class TestFetchStakeToFees:
         provider = self._build_provider_with_fees({})
 
         subgraph_indexers = [
-            {"id": EXPECTED_INDEXER, "stakedTokens": "1000000", "lockedTokens": "0"},
+            {"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"},
         ]
 
         # Act
@@ -826,8 +844,8 @@ class TestFetchStakeToFees:
         unknown_indexer = "0x" + "ff" * 20
 
         subgraph_indexers = [
-            {"id": EXPECTED_INDEXER, "stakedTokens": "1000000", "lockedTokens": "0"},
-            {"id": unknown_indexer, "stakedTokens": "500000", "lockedTokens": "0"},
+            {"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"},
+            {"id": unknown_indexer, "tokensProvisioned": "500000", "tokensThawing": "0"},
         ]
 
         # Act
@@ -846,40 +864,41 @@ class TestFetchStakeToFees:
         return response
 
     def test_retries_a_temporary_gateway_error(self):
-        """A failing indexer behind the gateway must not leave the day's scores without stake."""
+        """A failing indexer behind the gateway must not leave the day's scores without stake.
+        The first attempt fails on its first query, and the second makes all 3."""
         provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
-        stake = [{"id": EXPECTED_INDEXER, "stakedTokens": "1000000", "lockedTokens": "0"}]
+        stake = [{"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"}]
         replies = [
             self._graphql_error("bad indexers: {0x1234: Unavailable(no status)}"),
-            self._mock_subgraph_response(stake),
+            *[self._mock_subgraph_response(stake)] * 3,
         ]
 
         with (
-            patch.object(
-                RedpandaProvider._paginate_graphql_indexers.retry, "sleep", lambda _: None
-            ),
+            patch.object(read_counted_stake.retry, "sleep", lambda _: None),
             patch("subgraph.requests.post", side_effect=replies) as post,
         ):
             result = provider.fetch_stake_to_fees()
 
-        assert post.call_count == 2
+        assert post.call_count == 4
         assert result.loc[EXPECTED_INDEXER, "stake_to_fees"] == 10000.0
 
     def test_retries_an_empty_answer(self):
-        """The gateway may answer from an indexer that is behind and lists no one."""
+        """The gateway may answer from an indexer that is behind and lists no one. The first
+        attempt stops at its second query, for the indexers, and the second makes all 3."""
         provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
-        stake = [{"id": EXPECTED_INDEXER, "stakedTokens": "1000000", "lockedTokens": "0"}]
-        replies = [self._mock_subgraph_response([]), self._mock_subgraph_response(stake)]
+        stake = [{"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"}]
+        replies = [
+            *[self._mock_subgraph_response([])] * 2,
+            *[self._mock_subgraph_response(stake)] * 3,
+        ]
 
         with (
-            patch.object(
-                RedpandaProvider._paginate_graphql_indexers.retry, "sleep", lambda _: None
-            ),
+            patch.object(read_counted_stake.retry, "sleep", lambda _: None),
             patch("subgraph.requests.post", side_effect=replies) as post,
         ):
             result = provider.fetch_stake_to_fees()
 
-        assert post.call_count == 2
+        assert post.call_count == 5
         assert result.loc[EXPECTED_INDEXER, "stake_to_fees"] == 10000.0
 
     def test_does_not_retry_a_rejected_key(self):
@@ -887,9 +906,7 @@ class TestFetchStakeToFees:
         provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
 
         with (
-            patch.object(
-                RedpandaProvider._paginate_graphql_indexers.retry, "sleep", lambda _: None
-            ),
+            patch.object(read_counted_stake.retry, "sleep", lambda _: None),
             patch(
                 "subgraph.requests.post",
                 return_value=self._graphql_error("auth error: API key not found"),
@@ -906,7 +923,7 @@ class TestFetchStakeToFees:
         provider = self._build_provider_with_fees({EXPECTED_INDEXER: 50.0})
 
         subgraph_indexers = [
-            {"id": EXPECTED_INDEXER, "stakedTokens": "1000", "lockedTokens": "0"},
+            {"id": EXPECTED_INDEXER, "tokensProvisioned": "1000", "tokensThawing": "0"},
         ]
 
         # Act

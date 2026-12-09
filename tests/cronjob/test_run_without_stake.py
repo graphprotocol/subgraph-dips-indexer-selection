@@ -34,9 +34,32 @@ STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stak
 READ_AT = "stake_read_at"
 MEASURED_AT = "quality_measured_at"
 QUALITY_COLUMNS = ["uptime_score", "success_rate", "lat_lin_reg_coefficient", "query_count"]
-STAKE = [{"id": indexer, "stakedTokens": "1000000", "lockedTokens": "0"} for indexer in INDEXERS]
+SUBGRAPH_SERVICE = "0x" + "5e" * 20
 REJECTED_KEY = {"errors": [{"message": "auth error: API key not found"}]}
-WORKING = {"data": {"indexers": STAKE}}
+
+
+def _stake_reply(indexers: list[str]) -> dict[str, Any]:
+    """The network subgraph's answer to the stake read when each of indexers has 1,000,000 wei
+    provisioned to SubgraphService and no delegation. The read makes 3 queries, for the data
+    services, the indexers and the provisions, and this 1 reply answers each of them."""
+    provisions = [
+        {
+            "id": f"{indexer}-{SUBGRAPH_SERVICE}",
+            "indexer": {"id": indexer},
+            "dataService": {"id": SUBGRAPH_SERVICE},
+            "tokensProvisioned": "1000000",
+            "tokensThawing": "0",
+            "delegatedTokens": "0",
+            "delegatedThawingTokens": "0",
+        }
+        for indexer in indexers
+    ]
+    service = {"id": SUBGRAPH_SERVICE, "delegationRatio": 16, "stakeToFeesRatio": "10"}
+    listed = [{"id": indexer} for indexer in indexers]
+    return {"data": {"dataServices": [service], "indexers": listed, "provisions": provisions}}
+
+
+WORKING = _stake_reply(INDEXERS)
 NOW = datetime(2026, 11, 11, 11, 30, tzinfo=timezone.utc)
 HELD_STAKE = [500_000.0, 600_000.0, 700_000.0]
 HELD_FEES = [50.0, 0.0, 70.0]
@@ -251,7 +274,7 @@ class TestFailedStakeLookup:
 
     @pytest.mark.usefixtures("replay")
     def test_the_run_keeps_the_quality_scores_a_working_lookup_gives(self):
-        working = _scores({"data": {"indexers": STAKE}})
+        working = _scores(WORKING)
         failed = _scores(REJECTED_KEY)
 
         pd.testing.assert_frame_equal(
@@ -284,7 +307,7 @@ class TestStakeReadTime:
     @pytest.mark.usefixtures("replay")
     def test_a_successful_lookup_stamps_the_read_time_as_now(self):
         before = datetime.now(timezone.utc)
-        scores = _scores({"data": {"indexers": STAKE}})
+        scores = _scores(WORKING)
         after = datetime.now(timezone.utc)
 
         read_at = pd.to_datetime(scores.loc[INDEXERS, READ_AT], utc=True)
@@ -407,7 +430,7 @@ class TestReusingAnEarlierRead:
 
     def test_a_working_lookup_leaves_nobody_out(self, monkeypatch, iisa, clock, caplog):
         """The subgraph answers, but without c. That is no reuse, so c stays, as it always has."""
-        without_c = {"data": {"indexers": STAKE[:2]}}
+        without_c = _stake_reply(INDEXERS[:2])
 
         with caplog.at_level("INFO"):
             pushed = _run_job(monkeypatch, iisa, without_c)

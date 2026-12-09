@@ -1,6 +1,6 @@
 """Shared GraphQL pagination helper for querying Graph Network subgraphs.
 
-Both the indexer discovery below and the stake data path (redpanda.py) need
+Both the indexer discovery below and the stake read (counted_stake.py) need
 cursor-based pagination over subgraph entities. This module provides a single
 implementation so the pagination logic, error handling, and page-size defaults
 live in one place. Indexer discovery lives here rather than in processing.py so

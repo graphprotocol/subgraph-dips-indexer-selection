@@ -18,6 +18,7 @@ import requests
 jobs_path = Path(__file__).parents[2] / "cronjobs" / "compute_scores"
 sys.path.insert(0, str(jobs_path))
 
+import counted_stake  # noqa: E402
 import subgraph  # noqa: E402
 from redpanda import RedpandaProvider  # noqa: E402
 
@@ -113,7 +114,7 @@ class TestPaginateSubgraphQuery:
 @pytest.fixture
 def no_retry_wait():
     """Skip the stake fetch's retry backoff, which otherwise sleeps for about 30s."""
-    with patch.object(RedpandaProvider._paginate_graphql_indexers.retry, "sleep", lambda _: None):
+    with patch.object(counted_stake.read_counted_stake.retry, "sleep", lambda _: None):
         yield
 
 
@@ -130,16 +131,28 @@ class TestCallersHideKey:
     raises. Neither the logs nor the raised error may carry the key."""
 
     def test_stake_fetch_still_retries_a_failed_request(self, no_retry_wait):
-        page = MagicMock()
-        page.json.return_value = {
-            "data": {"indexers": [{"id": "0xa", "stakedTokens": "1", "lockedTokens": "0"}]}
+        """The first attempt's request fails. The second makes the read's 3 queries, for the
+        data services, the indexers and the provisions, and 1 reply answers each."""
+        provision = {
+            "id": "0xa-0x5e",
+            "indexer": {"id": "0xa"},
+            "dataService": {"id": "0x5e"},
+            "tokensProvisioned": "1",
+            "tokensThawing": "0",
+            "delegatedTokens": "0",
+            "delegatedThawingTokens": "0",
         }
+        service = {"id": "0x5e", "delegationRatio": 16, "stakeToFeesRatio": "10"}
+        entities = {"dataServices": [service], "indexers": [{"id": "0xa"}]}
+        page = MagicMock()
+        page.json.return_value = {"data": {**entities, "provisions": [provision]}}
+        replies = [_connection_error(), page, page, page]
 
-        with patch("subgraph.requests.post", side_effect=[_connection_error(), page]) as post:
-            indexers = _provider_with_keyed_url()._paginate_graphql_indexers()
+        with patch("subgraph.requests.post", side_effect=replies) as post:
+            stake = counted_stake.read_counted_stake(KEYED_URL)
 
-        assert post.call_count == 2
-        assert [i["id"] for i in indexers] == ["0xa"]
+        assert post.call_count == 4
+        assert stake == {"0xa": 1}
 
     def test_stake_fetch_logs_hide_key(self, caplog, no_retry_wait):
         caplog.set_level(logging.INFO)
