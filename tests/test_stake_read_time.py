@@ -42,7 +42,7 @@ def _record(indexer: str, stake: float, fees: float, read_at: Optional[str], **e
         "success_rate": 0.98,
         "stake_to_fees": stake / fees if fees else None,
         "total_query_fees": fees,
-        "last_known_slashable_stake": stake,
+        "counted_stake": stake,
         "stake_read_at": read_at,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": 52.4,

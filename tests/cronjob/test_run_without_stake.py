@@ -30,7 +30,7 @@ from redpanda import RedpandaProvider  # noqa: E402
 
 INDEXERS = ["0x" + c * 40 for c in "abc"]
 URLS = {indexer: f"https://{indexer[2:8]}.example/" for indexer in INDEXERS}
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stake"]
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "counted_stake"]
 READ_AT = "stake_read_at"
 MEASURED_AT = "quality_measured_at"
 QUALITY_COLUMNS = ["uptime_score", "success_rate", "lat_lin_reg_coefficient", "query_count"]
@@ -195,7 +195,7 @@ def _held(read_at: Optional[datetime], indexers: list[str] = INDEXERS) -> list[d
         {
             "indexer": indexer,
             "success_rate": 0.2,
-            "last_known_slashable_stake": stake,
+            "counted_stake": stake,
             "total_query_fees": fees,
             "stake_to_fees": stake / fees if fees else None,
             READ_AT: read_at.isoformat() if read_at else None,
@@ -284,7 +284,7 @@ class TestFailedStakeLookup:
         )
         assert failed.loc[INDEXERS, "success_rate"].tolist() == [1.0, 0.75, 0.5]
         assert failed.loc[INDEXERS, STAKE_COLUMNS].isna().all().all()
-        assert working.loc[INDEXERS, "last_known_slashable_stake"].tolist() == [1_000_000.0] * 3
+        assert working.loc[INDEXERS, "counted_stake"].tolist() == [1_000_000.0] * 3
 
     @pytest.mark.usefixtures("replay")
     def test_the_job_pushes_measured_scores_with_stake_missing(self, monkeypatch, iisa, caplog):
@@ -446,7 +446,7 @@ class TestReusingAnEarlierRead:
         iisa.held = [
             {
                 "indexer": indexer,
-                "last_known_slashable_stake": 0.0,
+                "counted_stake": 0.0,
                 "total_query_fees": 0.0,
                 "stake_to_fees": None,
                 "norm_stake_to_fees": 0.5,
@@ -509,7 +509,7 @@ class TestReusableStake:
         rows = [
             good,
             {**good, "indexer": INDEXERS[1], READ_AT: (NOW + timedelta(hours=1)).isoformat()},
-            {**good, "indexer": INDEXERS[2], "last_known_slashable_stake": "lots"},
+            {**good, "indexer": INDEXERS[2], "counted_stake": "lots"},
             {**good, "indexer": "0x" + "d" * 40, "total_query_fees": -1.0},
             {**good, "indexer": "0x" + "e" * 40, READ_AT: 1_700_000_000},
             {**good, "indexer": 7},
@@ -521,6 +521,27 @@ class TestReusableStake:
         answer = reusable_stake({"scores": rows}, NOW)
 
         assert answer.index.tolist() == [INDEXERS[0]]
+        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+
+    def test_a_row_an_earlier_job_pushed_is_read_by_the_other_name(self):
+        """An earlier job pushed counted stake only as last_known_slashable_stake."""
+        from stake_reads import reusable_stake
+
+        good = _held(NOW - timedelta(hours=1))[0]
+        earlier = {k: v for k, v in good.items() if k != "counted_stake"}
+        earlier["last_known_slashable_stake"] = good["counted_stake"]
+
+        answer = reusable_stake({"scores": [earlier]}, NOW)
+
+        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+
+    def test_counted_stake_is_read_before_the_other_name(self):
+        from stake_reads import reusable_stake
+
+        good = _held(NOW - timedelta(hours=1))[0]
+
+        answer = reusable_stake({"scores": [{**good, "last_known_slashable_stake": 1.0}]}, NOW)
+
         assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
 
 

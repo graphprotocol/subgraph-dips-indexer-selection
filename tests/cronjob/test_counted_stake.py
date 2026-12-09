@@ -29,7 +29,7 @@ SUBGRAPH_SERVICE = "0x" + "5e" * 20
 OTHER_SERVICE = "0x" + "07" * 20
 A, B = ("0x" + letter * 40 for letter in "ab")
 NOW = datetime(2026, 11, 11, 11, 30, tzinfo=timezone.utc)
-STAKE = "last_known_slashable_stake"
+STAKE = "counted_stake"
 
 
 def _service(

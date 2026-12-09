@@ -1838,7 +1838,7 @@ class TestComputeAllScoresGeoipDemotion:
                 "indexer": indexer_ids,
                 "stake_to_fees": [1.0, 2.0, 3.0],
                 "total_query_fees": [10.0, 20.0, 30.0],
-                "last_known_slashable_stake": [100.0, 200.0, 300.0],
+                "counted_stake": [100.0, 200.0, 300.0],
             }
         )
 
@@ -1905,7 +1905,7 @@ class TestComputeAllScoresGeoipDemotion:
                 "indexer": indexer_ids,
                 "stake_to_fees": [1.0, 2.0, 3.0],
                 "total_query_fees": [10.0, 20.0, 30.0],
-                "last_known_slashable_stake": [100.0, 200.0, 300.0],
+                "counted_stake": [100.0, 200.0, 300.0],
             }
         )
 
@@ -1972,7 +1972,7 @@ class TestComputeAllScoresGeoipDemotion:
                 "indexer": indexer_ids,
                 "stake_to_fees": [1.0, 2.0, 3.0],
                 "total_query_fees": [10.0, 20.0, 30.0],
-                "last_known_slashable_stake": [100.0, 200.0, 300.0],
+                "counted_stake": [100.0, 200.0, 300.0],
             }
         )
 

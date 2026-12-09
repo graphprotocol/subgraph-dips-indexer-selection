@@ -54,7 +54,7 @@ def _table(stake: list[Any], query_fees: list[Any], **columns: Any) -> pd.DataFr
     table = pd.DataFrame(
         {"indexer": list(NAMES[: len(stake)]), "total_query_fees": query_fees, **columns}
     )
-    table["last_known_slashable_stake"] = pd.Series([_in_wei(s) for s in stake], dtype=object)
+    table["counted_stake"] = pd.Series([_in_wei(s) for s in stake], dtype=object)
     return table
 
 
@@ -70,6 +70,23 @@ def _stake_messages(caplog: pytest.LogCaptureFixture, level: int = logging.WARNI
         for record in caplog.records
         if record.levelno == level and "stake" in record.getMessage()
     ]
+
+
+class TestTheStakeColumn:
+    """The job pushes counted stake as counted_stake, and an earlier job as
+    last_known_slashable_stake, which the service still reads from scores without the new name."""
+
+    def test_scores_an_earlier_job_pushed_are_read_by_the_other_name(self):
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0])
+        earlier = table.rename(columns={"counted_stake": "last_known_slashable_stake"})
+
+        assert _scores(earlier) == pytest.approx([0.5, 1.0])
+
+    def test_counted_stake_is_read_when_both_names_are_pushed(self):
+        table = _table([100_000.0, 1_000_000.0], [720.0, 720.0])
+        table["last_known_slashable_stake"] = pd.Series([_in_wei(1e9), 0.0], dtype=object)
+
+        assert _scores(table) == pytest.approx([0.5, 1.0])
 
 
 class TestTheFormula:
@@ -164,7 +181,7 @@ class TestStakeIsPushedInWei:
             {
                 "indexer": ["A", "B"],
                 "total_query_fees": [1991.0860069795, 1991.0860069795],
-                "last_known_slashable_stake": [2.808143428e23, 2.808143428e25],
+                "counted_stake": [2.808143428e23, 2.808143428e25],
             }
         )
         ratio = 280_814.3428 / 1991.0860069795
@@ -180,7 +197,7 @@ class TestStakeIsPushedInWei:
             {
                 "indexer": ["A", "B"],
                 "total_query_fees": [1.0, 1.0],
-                "last_known_slashable_stake": [5e18, 1e24],
+                "counted_stake": [5e18, 1e24],
             }
         )
 
@@ -319,7 +336,7 @@ class TestMissingStake:
             {
                 "indexer": [*names, "Z"],
                 "total_query_fees": 720.0,
-                "last_known_slashable_stake": [None] * count + [1_000_000 * WEI],
+                "counted_stake": [None] * count + [1_000_000 * WEI],
             }
         )
 
@@ -538,7 +555,7 @@ def _pushed(indexer: str, stake: Optional[float], fees: Optional[float], **chang
         "success_rate": 0.98,
         "stake_to_fees": in_wei / fees if stake and fees else None,
         "total_query_fees": fees,
-        "last_known_slashable_stake": in_wei,
+        "counted_stake": in_wei,
         "stake_read_at": None if stake is None else READ_AT,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
@@ -770,10 +787,10 @@ def test_wei_stakes_pushed_to_the_service_are_scored_in_grt(load):
     pushed = [
         {
             **MEASURED[0],
-            "last_known_slashable_stake": 2.808143428e23,
+            "counted_stake": 2.808143428e23,
             "total_query_fees": 1991.0860069795,
         },
-        {**MEASURED[1], "last_known_slashable_stake": 1.54e26, "total_query_fees": 214_197.0},
+        {**MEASURED[1], "counted_stake": 1.54e26, "total_query_fees": 214_197.0},
     ]
 
     reply = client.post("/scores", json=pushed)

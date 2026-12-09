@@ -41,6 +41,8 @@ from counted_stake import read_counted_stake
 from gateway_queries_pb2 import ClientQueryProtobuf  # type: ignore[attr-defined]
 from iisa_client import IISAPushError, get_push_token, get_scores, post_scores
 from stake_reads import (
+    COUNTED_STAKE,
+    LAST_KNOWN_SLASHABLE_STAKE,
     STAKE_COLUMNS,
     STAKE_READ_AT,
     reusable_stake,
@@ -663,14 +665,12 @@ class RedpandaProvider:
 
         # Wei amounts are too large for pandas' whole numbers, so they go in as floats.
         stake_in_wei = [float(wei) for wei in counted.values()]
-        df = pd.DataFrame({"indexer": list(counted), "last_known_slashable_stake": stake_in_wei})
+        df = pd.DataFrame({"indexer": list(counted), COUNTED_STAKE: stake_in_wei})
 
         # Map fee totals from the Redpanda replay onto subgraph indexers.
         df["total_query_fees"] = df["indexer"].map(self._fees_per_indexer).fillna(0.0)
 
-        df["stake_to_fees"] = stake_to_fees(
-            df["last_known_slashable_stake"], df["total_query_fees"]
-        )
+        df["stake_to_fees"] = stake_to_fees(df[COUNTED_STAKE], df["total_query_fees"])
 
         df[STAKE_READ_AT] = pd.Timestamp(read_at)
         df = df[["indexer", *STAKE_COLUMNS, STAKE_READ_AT]]
@@ -715,6 +715,9 @@ class RedpandaProvider:
         exhausted — the caller should let the job fail rather than silently
         running with stale data.
         """
+        # Counted stake goes out under its other name too, for a service not yet reading it.
+        if COUNTED_STAKE in scores_df.columns:
+            scores_df = scores_df.assign(**{LAST_KNOWN_SLASHABLE_STAKE: scores_df[COUNTED_STAKE]})
         payload_json = scores_df.to_json(orient="records", date_format="iso", date_unit="s")
         assert payload_json is not None
         payload: list[dict] = json.loads(payload_json)

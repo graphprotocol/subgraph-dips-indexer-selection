@@ -132,7 +132,7 @@ def _record(indexer: str) -> dict[str, Any]:
         "success_rate": 0.99,
         "stake_to_fees": 3_000.0,
         "total_query_fees": 2_000.0,
-        "last_known_slashable_stake": 3_000_000e18,
+        "counted_stake": 3_000_000e18,
         "org": f"Org {indexer[2:4]}",
         "dst_lat": 10.0,
         "dst_lon": 10.0,

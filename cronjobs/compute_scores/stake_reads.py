@@ -17,7 +17,14 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stake"]
+# Counted stake in wei, as counted_stake reads it: own stake plus delegation the contract lets
+# count, whether or not that delegation can be slashed.
+COUNTED_STAKE = "counted_stake"
+# Another name for counted stake. Pushes carry it too, for a service or reader not yet moved to
+# COUNTED_STAKE, and rows iisa holds from earlier job versions have only this one.
+LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
+
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE]
 
 # When the stake in a row was read from the network subgraph. Missing for an indexer whose
 # stake the run does not have, and in the fallback scores, which never read stake.
@@ -111,9 +118,7 @@ def _stake_answer(rows: list[dict]) -> pd.DataFrame:
     """A stake answer from checked rows, with the ratio worked out again from stake and fees."""
     answer = pd.DataFrame(rows).set_index("indexer")
     answer.index = answer.index.astype("str")
-    answer["stake_to_fees"] = stake_to_fees(
-        answer["last_known_slashable_stake"], answer["total_query_fees"]
-    )
+    answer["stake_to_fees"] = stake_to_fees(answer[COUNTED_STAKE], answer["total_query_fees"])
     answer[STAKE_READ_AT] = pd.to_datetime(answer[STAKE_READ_AT], utc=True)
     return answer[[*STAKE_COLUMNS, STAKE_READ_AT]]
 
@@ -122,7 +127,7 @@ def _check_row(row: dict, now: datetime) -> Union[dict, str]:
     """The parts of 1 held row a run may reuse, or why it may not."""
     indexer = row.get("indexer")
     read_at = read_time(row.get(STAKE_READ_AT))
-    stake = _amount(row.get("last_known_slashable_stake"))
+    stake = _amount(row.get(COUNTED_STAKE, row.get(LAST_KNOWN_SLASHABLE_STAKE)))
     fees = _amount(row.get("total_query_fees"))
     if read_at is None:
         return "without a read time"
@@ -132,7 +137,7 @@ def _check_row(row: dict, now: datetime) -> Union[dict, str]:
         return "with an unreadable indexer, stake or fees"
     return {
         "indexer": indexer,
-        "last_known_slashable_stake": stake,
+        COUNTED_STAKE: stake,
         "total_query_fees": fees,
         STAKE_READ_AT: read_at,
     }

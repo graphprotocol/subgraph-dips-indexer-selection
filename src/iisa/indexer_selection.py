@@ -18,6 +18,7 @@ import pandas as pd
 
 from .log_limit import LogLimit
 from .score_columns import (
+    COUNTED_STAKE,
     LAST_KNOWN_SLASHABLE_STAKE,
     LATENCY_MS,
     NORM_LAT_LIN_REG_COEFFICIENT,
@@ -1205,13 +1206,24 @@ def _stake_readings(merged: pd.DataFrame) -> pd.Series:
     sends 0 without one. Scores from before read times have no such column, so a 0 in them
     counts as a reading.
     """
-    if LAST_KNOWN_SLASHABLE_STAKE not in merged.columns:
+    column = _stake_column(merged)
+    if column is None:
         return pd.Series(np.nan, index=merged.index)
-    stake = _as_numbers(merged[LAST_KNOWN_SLASHABLE_STAKE]) / WEI_PER_GRT
+    stake = _as_numbers(merged[column]) / WEI_PER_GRT
     stake = stake.where(np.isfinite(stake))
     if STAKE_READ_AT in merged.columns:
         stake = stake.mask((stake == 0) & merged[STAKE_READ_AT].isna())
     return stake
+
+
+def _stake_column(scores: pd.DataFrame) -> Optional[str]:
+    """The column the scores hold counted stake in: COUNTED_STAKE, else its old name, which is
+    all scores pushed before the rename have, else None.
+    """
+    for column in (COUNTED_STAKE, LAST_KNOWN_SLASHABLE_STAKE):
+        if column in scores.columns:
+            return column
+    return None
 
 
 def holds_stake_reading(scores: pd.DataFrame) -> bool:

@@ -318,6 +318,21 @@ class TestScoresPush:
         assert len(body) == 1
         assert body[0]["indexer"] == EXPECTED_INDEXER
 
+    def test_counted_stake_also_goes_out_under_its_other_name(self):
+        """A service not yet reading counted_stake still finds the stake under the name it reads."""
+        provider = self._build_provider()
+
+        with patch("iisa_client.requests.request") as mock_request:
+            mock_response = MagicMock()
+            mock_response.status_code = 200
+            mock_response.json.return_value = {"status": "success", "rows": 1}
+            mock_request.return_value = mock_response
+
+            provider.write_scores(self._make_scores_df().assign(counted_stake=2.5e24))
+
+        (row,) = mock_request.call_args.kwargs["json"]
+        assert row["counted_stake"] == row["last_known_slashable_stake"] == 2.5e24
+
     def test_write_scores_raises_on_exhausted_retries(self):
         """All-retries-exhausted should raise IISAPushError with the expected call count."""
         import requests
@@ -939,7 +954,7 @@ class TestFetchStakeToFees:
         expected_cols = [
             "stake_to_fees",
             "total_query_fees",
-            "last_known_slashable_stake",
+            "counted_stake",
             "stake_read_at",
         ]
         assert list(result.columns) == expected_cols

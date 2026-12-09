@@ -72,7 +72,7 @@ def _scores(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
         "stake_to_fees": 10_000_000.0,
         "total_query_fees": 10.0,
         # Enough for every indexer to score 1 on stake-to-fees, whichever price sets the fee.
-        "last_known_slashable_stake": 100_000_000e18,
+        "counted_stake": 100_000_000e18,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
         "dst_lon": 4.9,
@@ -649,9 +649,9 @@ class TestStaleCandidates:
         until C's counts.
         """
         state = load(
-            _scores(A, 0.970, last_known_slashable_stake=430_000e18),
-            _scores(B, 0.975, last_known_slashable_stake=860_000e18),
-            _scores(C, 0.980, last_known_slashable_stake=43_000_000e18),
+            _scores(A, 0.970, counted_stake=430_000e18),
+            _scores(B, 0.975, counted_stake=860_000e18),
+            _scores(C, 0.980, counted_stake=43_000_000e18),
         )
         _judge_freshness(state, {A: "pass", B: "pass", C: "fail"})
         built: list[IndexerSelector] = []

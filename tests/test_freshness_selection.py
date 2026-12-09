@@ -43,7 +43,7 @@ def _record(indexer: str, rank: int) -> dict[str, Any]:
         "success_rate": 0.99 - 0.1 * rank,
         "stake_to_fees": 3_000.0 / (rank + 1),
         "total_query_fees": 2_000.0,
-        "last_known_slashable_stake": 3_000_000e18,
+        "counted_stake": 3_000_000e18,
         "org": f"Org {rank}",
         "dst_lat": 10.0 * rank,
         "dst_lon": 10.0 * rank,
