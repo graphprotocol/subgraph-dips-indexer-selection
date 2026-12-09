@@ -61,12 +61,28 @@ def _provision(
 
 
 PAGING = ("first: $first", "where: { id_gt: $lastId }", "orderBy: id")
+AT_BLOCK = "block: { number: $block }"
+# The fake subgraph's latest block before its first request. Every request moves it on by 1.
+HEAD = 250_000_000
+LATEST = object()
+# What the gateway answers when no copy of the subgraph it tried has the block a query names.
+MISSING_BLOCK = "bad indexers: {0x1234: Unavailable(missing block: 250000001, latest: 250000000)}"
+
+
+def _reply(body: dict[str, Any]) -> MagicMock:
+    reply = MagicMock()
+    reply.json.return_value = body
+    return reply
 
 
 class FakeSubgraph:
-    """Stands in for the network subgraph: answers each paged query from the entities it holds,
-    in id order from the cursor and with only the fields the query names, and counts the pages
-    asked for."""
+    """Stands in for the network subgraph behind a gateway. Its latest block moves on by 1 with
+    every request, and _meta reports it. A paged query is answered from the entities held, in
+    id order from the cursor and with only the fields the query names. A query that names no
+    block may be answered by a copy that is behind, which holds `behind` in place of the
+    entities of the same name. `pages` counts the requests, and `asked_at` lists the block
+    each page named.
+    """
 
     def __init__(
         self,
@@ -79,22 +95,35 @@ class FakeSubgraph:
             "provisions": provisions,
             "dataServices": [_service()] if services is None else services,
         }
+        self.behind: dict[str, list[dict[str, Any]]] = {}
+        self.head = HEAD
+        self.meta: Any = LATEST
+        self.named_block_is_missing = False
         self.pages: Counter[str] = Counter()
+        self.asked_at: list[tuple[str, Optional[int]]] = []
 
     def post(self, _url: str, json: dict[str, Any], timeout: int) -> MagicMock:
-        query, variables = json["query"], json["variables"]
+        query, variables = json["query"], json.get("variables") or {}
+        self.head += 1
+        if "_meta" in query:
+            self.pages["_meta"] += 1
+            meta = {"block": {"number": self.head}} if self.meta is LATEST else self.meta
+            return _reply({"data": {"_meta": meta}})
         (entity,) = [name for name in self.entities if f"{name}(" in query]
         assert all(clause in query for clause in PAGING), f"{entity} is not paged by id: {query}"
         self.pages[entity] += 1
-        after_cursor = [row for row in self.entities[entity] if row["id"] > variables["lastId"]]
+        block = variables.get("block") if AT_BLOCK in query else None
+        self.asked_at.append((entity, block))
+        if block is not None and (self.named_block_is_missing or block > self.head):
+            return _reply({"errors": [{"message": MISSING_BLOCK}]})
+        held = self.entities if block is not None else {**self.entities, **self.behind}
+        after_cursor = [row for row in held[entity] if row["id"] > variables["lastId"]]
         page = sorted(after_cursor, key=lambda row: row["id"])[: variables["first"]]
         asked_for = [
             {field: value for field, value in row.items() if re.search(rf"\b{field}\b", query)}
             for row in page
         ]
-        reply = MagicMock()
-        reply.json.return_value = {"data": {entity: asked_for}}
-        return reply
+        return _reply({"data": {entity: asked_for}})
 
 
 @pytest.fixture(autouse=True)
@@ -120,6 +149,12 @@ def _read(
         patch("redpanda.utc_now", return_value=NOW),
     ):
         return provider.fetch_stake_to_fees()
+
+
+def _held(read_at: datetime) -> dict[str, Any]:
+    """The scores iisa holds after an earlier run read a stake of 500,000 GRT for A at read_at."""
+    row = {"indexer": A, STAKE: 5e23, "total_query_fees": 10.0}
+    return {"scores": [{**row, "stake_read_at": read_at.isoformat()}]}
 
 
 def _grt(stake: pd.DataFrame) -> dict[str, float]:
@@ -222,6 +257,70 @@ class TestWhichProvisionCounts:
         assert _grt(stake) == {indexer: int(indexer, 16) for indexer in indexers}
 
 
+class TestItIsAllReadAt1Block:
+    """The gateway may answer each query, and each page of it, from a copy of the subgraph at a
+    different block. The read takes the latest block from _meta first and names it on every
+    page, so the indexers and their provisions are as they stood at that 1 block."""
+
+    def test_a_newly_provisioned_indexer_is_not_read_as_having_no_stake(self):
+        """B made its provision moments ago, and a copy that is behind does not have it yet. A
+        read that named no block could list B from 1 copy and its provisions from the other,
+        and push B with a stake of 0 and a fresh read time."""
+        subgraph = FakeSubgraph([A, B], [_provision(A, 1_000_000), _provision(B, 500_000)])
+        subgraph.behind = {"provisions": [_provision(A, 1_000_000)]}
+
+        assert _grt(_read(subgraph)) == {A: 1_000_000, B: 500_000}
+
+    def test_every_page_of_every_query_names_the_block_meta_gave(self):
+        """7 pages follow the _meta query, and the latest block moves on under each of them."""
+        indexers = [f"0x{number:040x}" for number in range(1, 2_301)]
+        subgraph = FakeSubgraph(indexers, [_provision(indexer, 1) for indexer in indexers])
+
+        _read(subgraph)
+
+        assert subgraph.pages == {"_meta": 1, "dataServices": 1, "indexers": 3, "provisions": 3}
+        assert [block for _, block in subgraph.asked_at] == [HEAD + 1] * 7
+
+    NO_BLOCK_NUMBER = [
+        None,
+        {},
+        {"block": None},
+        {"block": {"number": None}},
+        {"block": {"number": "250000001"}},
+        {"block": {"number": -1}},
+    ]
+
+    @pytest.mark.parametrize("meta", NO_BLOCK_NUMBER, ids=repr)
+    def test_a_meta_reply_without_a_block_number_fails_the_read(self, meta, caplog):
+        """Each of the 5 attempts asks _meta again, and nothing is read without a block."""
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)])
+        subgraph.meta = meta
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(subgraph)
+
+        assert stake.empty
+        assert "no block number" in caplog.text
+        assert subgraph.pages == {"_meta": 5}
+
+    def test_an_error_for_the_named_block_fails_the_read(self, caplog):
+        """Every copy that answers is behind the block _meta gave, and says so. Each of the 5
+        attempts starts again from a newer block, nothing is read without one, and the reading
+        iisa holds from a day ago is reused."""
+        read_at = NOW - timedelta(hours=24)
+        subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)])
+        subgraph.named_block_is_missing = True
+
+        with caplog.at_level(logging.ERROR):
+            stake = _read(subgraph, held=_held(read_at))
+
+        assert stake.loc[A, STAKE] == 5e23
+        assert stake.loc[A, "stake_read_at"] == pd.Timestamp(read_at)
+        assert "missing block" in caplog.text
+        assert subgraph.pages == {"_meta": 5, "dataServices": 5}
+        assert [block for _, block in subgraph.asked_at] == [HEAD + n for n in (1, 3, 5, 7, 9)]
+
+
 class TestAFailedRead:
     """Without exactly 1 SubgraphService and its delegation ratio the stake can't be worked out,
     so the read counts as failed: an error is logged and an earlier reading is reused where it
@@ -250,11 +349,9 @@ class TestAFailedRead:
     def test_an_earlier_reading_is_reused_where_it_is_recent_enough(self, services, problem):
         """iisa holds a reading from a day ago, which is under the limit of 60 hours."""
         read_at = NOW - timedelta(hours=24)
-        row = {"indexer": A, STAKE: 5e23, "total_query_fees": 10.0}
-        held = {"scores": [{**row, "stake_read_at": read_at.isoformat()}]}
         subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services)
 
-        stake = _read(subgraph, held=held)
+        stake = _read(subgraph, held=_held(read_at))
 
         assert stake.loc[A, STAKE] == 5e23
         assert stake.loc[A, "stake_read_at"] == pd.Timestamp(read_at)
@@ -263,7 +360,7 @@ class TestAFailedRead:
         subgraph = FakeSubgraph([A], [_provision(A, 1_000_000)], services=[])
 
         assert _read(subgraph).empty
-        assert subgraph.pages == {"dataServices": 5}
+        assert subgraph.pages == {"_meta": 5, "dataServices": 5}
 
     def test_a_later_attempt_can_still_read_the_stake(self):
         """The gateway may first answer from an indexer whose copy of the subgraph is behind
@@ -273,7 +370,8 @@ class TestAFailedRead:
 
         def answer_then_catch_up(*args: Any, **kwargs: Any) -> MagicMock:
             reply = answer(*args, **kwargs)
-            subgraph.entities["dataServices"] = [_service()]
+            if subgraph.pages["dataServices"]:
+                subgraph.entities["dataServices"] = [_service()]
             return reply
 
         subgraph.post = answer_then_catch_up

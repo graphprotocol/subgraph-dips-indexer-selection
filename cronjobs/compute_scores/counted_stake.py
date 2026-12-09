@@ -10,21 +10,29 @@ contract checks before it locks stake against fees.
 
 Delegation counts only up to SubgraphService's delegation ratio times own stake, and tokens that
 are thawing, on their way out, count on neither side. The subgraph is read through a gateway,
-which may answer from an indexer whose copy is behind, so a reply that lacks something is retried.
+which may answer each query from a different copy of it, some behind. So every query names the
+block _meta gave, and a reply that lacks something is retried.
 """
 
 import logging
 from typing import Any
 
 from escaping import for_log
-from subgraph import SubgraphResponseError, paginate_subgraph_query, retry_subgraph_read
+from subgraph import (
+    SubgraphResponseError,
+    paginate_subgraph_query,
+    read_block_number,
+    retry_subgraph_read,
+)
 
 logger = logging.getLogger(__name__)
 
+# Every query names the same block, so indexers and provisions are read as they stood together.
+# A newer list of indexers beside older provisions would give a new indexer a stake of 0.
 # Every indexer gets a stake, so one with no provision to SubgraphService still has a row.
 INDEXER_IDS_QUERY = """
-query($first: Int!, $lastId: String!) {
-  indexers(first: $first, where: { id_gt: $lastId }, orderBy: id) {
+query($first: Int!, $lastId: String!, $block: Int!) {
+  indexers(first: $first, where: { id_gt: $lastId }, orderBy: id, block: { number: $block }) {
     id
   }
 }
@@ -33,8 +41,8 @@ query($first: Int!, $lastId: String!) {
 # The subgraph sets stakeToFeesRatio from an event only SubgraphService emits and leaves it at 0
 # for every other data service, which is how SubgraphService is told apart with no address set.
 DATA_SERVICES_QUERY = """
-query($first: Int!, $lastId: String!) {
-  dataServices(first: $first, where: { id_gt: $lastId }, orderBy: id) {
+query($first: Int!, $lastId: String!, $block: Int!) {
+  dataServices(first: $first, where: { id_gt: $lastId }, orderBy: id, block: { number: $block }) {
     id
     delegationRatio
     stakeToFeesRatio
@@ -43,8 +51,8 @@ query($first: Int!, $lastId: String!) {
 """
 
 PROVISIONS_QUERY = """
-query($first: Int!, $lastId: String!) {
-  provisions(first: $first, where: { id_gt: $lastId }, orderBy: id) {
+query($first: Int!, $lastId: String!, $block: Int!) {
+  provisions(first: $first, where: { id_gt: $lastId }, orderBy: id, block: { number: $block }) {
     id
     indexer { id }
     dataService { id }
@@ -63,16 +71,24 @@ MOST_NAMED = 10
 @retry_subgraph_read
 def read_counted_stake(url: str) -> dict[str, int]:
     """Each indexer the network subgraph lists, with its counted stake in wei: 0 for one with
-    no provision to SubgraphService, which cannot collect fees through it. Raises when the
-    subgraph can't be read, lists no indexer or no provision to SubgraphService, or doesn't
-    give exactly 1 SubgraphService with a delegation ratio: each is a failed read to a caller.
+    no provision to SubgraphService, which cannot collect fees through it. All of it is read
+    at 1 block. Raises when the subgraph can't be read at that block, lists no indexer or no
+    provision to SubgraphService, or doesn't give exactly 1 SubgraphService with a delegation
+    ratio: each is a failed read to a caller.
     """
-    data_services = paginate_subgraph_query(url, DATA_SERVICES_QUERY, entity="dataServices")
+    at_block = {"block": read_block_number(url)}
+    data_services = paginate_subgraph_query(
+        url, DATA_SERVICES_QUERY, entity="dataServices", variables=at_block
+    )
     service, ratio = subgraph_service(data_services)
-    indexers = paginate_subgraph_query(url, INDEXER_IDS_QUERY, entity="indexers")
+    indexers = paginate_subgraph_query(
+        url, INDEXER_IDS_QUERY, entity="indexers", variables=at_block
+    )
     if not indexers:
         raise SubgraphResponseError("network subgraph returned no indexer records")
-    provisions = paginate_subgraph_query(url, PROVISIONS_QUERY, entity="provisions")
+    provisions = paginate_subgraph_query(
+        url, PROVISIONS_QUERY, entity="provisions", variables=at_block
+    )
     to_service = [p for p in provisions if _related_id(p, "dataService") == service]
     if not to_service:
         # Far likelier a copy of the subgraph that is behind than a network where no indexer can
@@ -84,9 +100,10 @@ def read_counted_stake(url: str) -> dict[str, int]:
     for provision in to_service:
         counted[_related_id(provision, "indexer")] = counted_stake(provision, ratio)
     logger.info(
-        "Read stake for %d indexers, %d with a provision to SubgraphService at %s, where "
-        "delegation counts up to %d times own stake",
+        "Read stake for %d indexers at block %d, %d with a provision to SubgraphService at %s, "
+        "where delegation counts up to %d times own stake",
         len(counted),
+        at_block["block"],
         len(to_service),
         for_log(service),
         ratio,

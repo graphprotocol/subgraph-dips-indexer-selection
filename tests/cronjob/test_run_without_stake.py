@@ -40,8 +40,9 @@ REJECTED_KEY = {"errors": [{"message": "auth error: API key not found"}]}
 
 def _stake_reply(indexers: list[str]) -> dict[str, Any]:
     """The network subgraph's answer to the stake read when each of indexers has 1,000,000 wei
-    provisioned to SubgraphService and no delegation. The read makes 3 queries, for the data
-    services, the indexers and the provisions, and this 1 reply answers each of them."""
+    provisioned to SubgraphService and no delegation. The read makes 4 queries, for the latest
+    block and then the data services, indexers and provisions at it, and this 1 reply answers
+    each of them."""
     provisions = [
         {
             "id": f"{indexer}-{SUBGRAPH_SERVICE}",
@@ -56,7 +57,8 @@ def _stake_reply(indexers: list[str]) -> dict[str, Any]:
     ]
     service = {"id": SUBGRAPH_SERVICE, "delegationRatio": 16, "stakeToFeesRatio": "10"}
     listed = [{"id": indexer} for indexer in indexers]
-    return {"data": {"dataServices": [service], "indexers": listed, "provisions": provisions}}
+    entities = {"dataServices": [service], "indexers": listed, "provisions": provisions}
+    return {"data": {"_meta": {"block": {"number": 250_000_000}}, **entities}}
 
 
 WORKING = _stake_reply(INDEXERS)

@@ -764,8 +764,9 @@ class TestFetchStakeToFees:
         return provider
 
     def _mock_subgraph_response(self, indexers: List[dict]):
-        """Build a mock requests.post that answers each of the stake read's 3 queries: every
-        indexer listed has a provision to SubgraphService holding its tokens, and no delegation.
+        """Build a mock requests.post that answers each of the stake read's 4 queries, for the
+        latest block and then the data services, indexers and provisions at it: every indexer
+        listed has a provision to SubgraphService holding its tokens, and no delegation.
         """
         service = {"id": "0x" + "5e" * 20, "delegationRatio": 16, "stakeToFeesRatio": "10"}
         provisions = [
@@ -782,9 +783,10 @@ class TestFetchStakeToFees:
         ]
         listed = [{"id": indexer["id"]} for indexer in indexers]
         entities = {"dataServices": [service], "indexers": listed, "provisions": provisions}
+        latest_block = {"_meta": {"block": {"number": 250_000_000}}}
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {"data": entities}
+        response.json.return_value = {"data": {**latest_block, **entities}}
         response.raise_for_status = MagicMock()
         return response
 
@@ -865,31 +867,12 @@ class TestFetchStakeToFees:
 
     def test_retries_a_temporary_gateway_error(self):
         """A failing indexer behind the gateway must not leave the day's scores without stake.
-        The first attempt fails on its first query, and the second makes all 3."""
+        The first attempt fails on its first query, and the second makes all 4."""
         provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
         stake = [{"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"}]
         replies = [
             self._graphql_error("bad indexers: {0x1234: Unavailable(no status)}"),
-            *[self._mock_subgraph_response(stake)] * 3,
-        ]
-
-        with (
-            patch.object(read_counted_stake.retry, "sleep", lambda _: None),
-            patch("subgraph.requests.post", side_effect=replies) as post,
-        ):
-            result = provider.fetch_stake_to_fees()
-
-        assert post.call_count == 4
-        assert result.loc[EXPECTED_INDEXER, "stake_to_fees"] == 10000.0
-
-    def test_retries_an_empty_answer(self):
-        """The gateway may answer from an indexer that is behind and lists no one. The first
-        attempt stops at its second query, for the indexers, and the second makes all 3."""
-        provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
-        stake = [{"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"}]
-        replies = [
-            *[self._mock_subgraph_response([])] * 2,
-            *[self._mock_subgraph_response(stake)] * 3,
+            *[self._mock_subgraph_response(stake)] * 4,
         ]
 
         with (
@@ -899,6 +882,25 @@ class TestFetchStakeToFees:
             result = provider.fetch_stake_to_fees()
 
         assert post.call_count == 5
+        assert result.loc[EXPECTED_INDEXER, "stake_to_fees"] == 10000.0
+
+    def test_retries_an_empty_answer(self):
+        """The gateway may answer from an indexer that is behind and lists no one. The first
+        attempt stops at its third query, for the indexers, and the second makes all 4."""
+        provider = self._build_provider_with_fees({EXPECTED_INDEXER: 100.0})
+        stake = [{"id": EXPECTED_INDEXER, "tokensProvisioned": "1000000", "tokensThawing": "0"}]
+        replies = [
+            *[self._mock_subgraph_response([])] * 3,
+            *[self._mock_subgraph_response(stake)] * 4,
+        ]
+
+        with (
+            patch.object(read_counted_stake.retry, "sleep", lambda _: None),
+            patch("subgraph.requests.post", side_effect=replies) as post,
+        ):
+            result = provider.fetch_stake_to_fees()
+
+        assert post.call_count == 7
         assert result.loc[EXPECTED_INDEXER, "stake_to_fees"] == 10000.0
 
     def test_does_not_retry_a_rejected_key(self):

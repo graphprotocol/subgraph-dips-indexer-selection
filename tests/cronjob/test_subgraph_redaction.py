@@ -131,8 +131,9 @@ class TestCallersHideKey:
     raises. Neither the logs nor the raised error may carry the key."""
 
     def test_stake_fetch_still_retries_a_failed_request(self, no_retry_wait):
-        """The first attempt's request fails. The second makes the read's 3 queries, for the
-        data services, the indexers and the provisions, and 1 reply answers each."""
+        """The first attempt's request fails. The second makes the read's 4 queries, for the
+        latest block and then the data services, indexers and provisions, and 1 reply answers
+        each."""
         provision = {
             "id": "0xa-0x5e",
             "indexer": {"id": "0xa"},
@@ -144,14 +145,15 @@ class TestCallersHideKey:
         }
         service = {"id": "0x5e", "delegationRatio": 16, "stakeToFeesRatio": "10"}
         entities = {"dataServices": [service], "indexers": [{"id": "0xa"}]}
+        latest_block = {"_meta": {"block": {"number": 250_000_000}}}
         page = MagicMock()
-        page.json.return_value = {"data": {**entities, "provisions": [provision]}}
-        replies = [_connection_error(), page, page, page]
+        page.json.return_value = {"data": {**latest_block, **entities, "provisions": [provision]}}
+        replies = [_connection_error(), page, page, page, page]
 
         with patch("subgraph.requests.post", side_effect=replies) as post:
             stake = counted_stake.read_counted_stake(KEYED_URL)
 
-        assert post.call_count == 4
+        assert post.call_count == 5
         assert stake == {"0xa": 1}
 
     def test_stake_fetch_logs_hide_key(self, caplog, no_retry_wait):
