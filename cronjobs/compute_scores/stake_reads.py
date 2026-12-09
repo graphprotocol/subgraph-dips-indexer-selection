@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 # Counted stake in wei, as read_counted_stake reads it: own stake plus delegation the contract lets
 # count, whether or not that delegation can be slashed.
 COUNTED_STAKE = "counted_stake"
-# Another name for counted stake. Pushes carry it too, for a service or reader not yet moved to
-# COUNTED_STAKE, and rows iisa holds from earlier job versions have only this one.
+# Another name for counted stake, pushed too for readers not yet moved to COUNTED_STAKE. Rows from
+# earlier job versions have only this name, holding own stake with no delegation, so none is reused.
 LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
 
 STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE]
@@ -30,10 +30,9 @@ STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE]
 # stake the run does not have, and in the fallback scores, which never read stake.
 STAKE_READ_AT = "stake_read_at"
 
-# A stake reading or a quality measurement may be reused while it is less than this old. The
-# job runs daily at 09:00 UTC, so a failed run finds one about 24 hours old, the next about 48
-# and the next about 72. 60 sits halfway between the 2nd and 3rd, so exactly 2 runs in a row
-# can reuse it and a slow or late run does not change which ones do.
+# A stake reading or quality measurement may be reused while younger than this. The job runs daily
+# at 09:00 UTC, so failed runs find one about 24, 48 and 72 hours old: 60 lets exactly 2 runs in a
+# row reuse it, and a slow or late run does not change which.
 REUSE_LIMIT = timedelta(hours=60)
 
 
@@ -60,11 +59,9 @@ def stake_to_fees(stake: pd.Series, fees: pd.Series) -> pd.Series:
 def reusable_stake(reply: Any, now: datetime) -> pd.DataFrame:
     """The stake in iisa's GET /scores reply that may still be reused at now, as a stake answer.
 
-    A row counts only with a read time less than REUSE_LIMIT before now, so neither the
-    fallback scores, which never read stake, nor scores pushed before read times were recorded
-    are reused. A reused row keeps its original read time, so reuse cannot chain for ever. Its
-    stake and fees must be numbers of at least 0, and their ratio is worked out again from them.
-    An indexer listed more than once is left out, since its rows could disagree.
+    A row counts only with counted stake and a read time under REUSE_LIMIT old, so the fallback
+    scores, pushes without read times and an earlier job's own stake alone are never reused. A
+    reused row keeps its read time, so reuse cannot chain. An indexer listed twice is left out.
     """
     rows = held_rows(reply)
     checked = [_check_row(row, now) for row in rows]
@@ -126,8 +123,10 @@ def _stake_answer(rows: list[dict]) -> pd.DataFrame:
 def _check_row(row: dict, now: datetime) -> Union[dict, str]:
     """The parts of 1 held row a run may reuse, or why it may not."""
     indexer = row.get("indexer")
+    if COUNTED_STAKE not in row:
+        return "from a job that predates counted stake"
     read_at = read_time(row.get(STAKE_READ_AT))
-    stake = _amount(row.get(COUNTED_STAKE, row.get(LAST_KNOWN_SLASHABLE_STAKE)))
+    stake = _amount(row.get(COUNTED_STAKE))
     fees = _amount(row.get("total_query_fees"))
     if read_at is None:
         return "without a read time"

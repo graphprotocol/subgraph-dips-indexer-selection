@@ -523,17 +523,20 @@ class TestReusableStake:
         assert answer.index.tolist() == [INDEXERS[0]]
         assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
 
-    def test_a_row_an_earlier_job_pushed_is_read_by_the_other_name(self):
-        """An earlier job pushed counted stake only as last_known_slashable_stake."""
+    def test_a_row_an_earlier_job_pushed_is_not_reused(self, caplog):
+        """An earlier job pushed only last_known_slashable_stake, which held own stake less locked
+        tokens with no delegation, so reusing it would pass it off as counted stake."""
         from stake_reads import reusable_stake
 
         good = _held(NOW - timedelta(hours=1))[0]
         earlier = {k: v for k, v in good.items() if k != "counted_stake"}
         earlier["last_known_slashable_stake"] = good["counted_stake"]
 
-        answer = reusable_stake({"scores": [earlier]}, NOW)
+        with caplog.at_level(logging.INFO):
+            answer = reusable_stake({"scores": [earlier]}, NOW)
 
-        assert answer.loc[INDEXERS[0], STAKE_COLUMNS].tolist() == _held_stake()[INDEXERS[0]]
+        assert answer.empty
+        assert "1 from a job that predates counted stake" in caplog.text
 
     def test_counted_stake_is_read_before_the_other_name(self):
         from stake_reads import reusable_stake
