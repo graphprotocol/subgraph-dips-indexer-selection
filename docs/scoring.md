@@ -22,7 +22,7 @@ $$
 
 $S$ is success rate and $L$ is latency. $P$ is the price per 30 days and $E$ is the price per billion entities.
 
-Multiplying rather than adding is what makes an indexer earn its place on every front at once. An indexer that is down, or serving stale data, scores 0 however cheap or fast it is, because a 0 on uptime or freshness makes the whole product 0. So does an indexer whose stake is too small for the fees it would handle, since stake-to-fees is a factor of its own. Inside quality and value the parts are added, so a weak part only pulls that factor down: an indexer with a latency score of 0 still keeps 20% of its quality from its success rate. No factor is raised to a further power. Products run lower than sums, so a good indexer totals about 0.5 rather than about 0.9.
+Multiplying rather than adding is what makes an indexer earn its place on every front at once. An indexer that is down, or serving stale data, scores 0 however cheap or fast it is, because a 0 on uptime or freshness makes the whole product 0. So does an indexer whose stake is too small for the fees it would handle, since stake-to-fees is a factor of its own. Inside quality and value the parts are added, so a weak part only pulls that factor down: an indexer with a latency score of 0 still keeps 20% of its quality from its success rate. No factor is raised to a further power. Products run lower than sums, so a good indexer totals about 0.5 rather than about 0.9. It reaches even that only with the best stake-to-fees ratio among the candidates, as the worked example below shows.
 
 ## Uptime, U
 

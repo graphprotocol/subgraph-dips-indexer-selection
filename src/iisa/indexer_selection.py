@@ -54,7 +54,7 @@ IndexerId = EthAddressStr
 logger = logging.getLogger(__name__)
 
 # Selection's 3 cut-offs are fractions of B, the best total a request can pick from, since a
-# product runs low (a good indexer totals about 0.5) and fixed numbers would bite too hard.
+# product runs low (a good indexer totals about 0.5 at most) and fixed numbers would bite too hard.
 # A group member totalling under this fraction of B can be replaced...
 MIN_INDEXER_SCORE = 0.15
 
