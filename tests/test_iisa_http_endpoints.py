@@ -1341,8 +1341,9 @@ class TestScoresWeightedEndpoint:
         # kept; 98.5% uptime and success each score their own share to the 6th power.
         shaped = 0.985**6
         quality = 0.2 * shaped + 0.8 * 0.8
-        # Each one's fee for this agreement is its own base price on the chain for 28 days.
-        best = 2_000_000 / (10.0 + 50 * 28 / 30)
+        # Each one's fee for this agreement is its own base price on the chain for 28 days. The
+        # best ratio counts it at the dearest of those fees, 0xabc's 100.
+        best = 2_000_000 / (10.0 + 100 * 28 / 30)
         stake_to_fees = math.log(20_000 / (10.0 + 100 * 28 / 30) / 10) / math.log(best / 10)
         abc = entries_by_id["0xabc"]
         assert set(abc["chains"]) == {"arbitrum-one", "base"}

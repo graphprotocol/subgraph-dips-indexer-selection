@@ -1190,13 +1190,17 @@ def _score_stake_to_fees(
     own_fees = _own_agreement_fees(merged, entity_count, agreement_cap)
     fees = _fees_counted(merged, own_fees, dips_fees or {}, members, stake.notna())
     ratios = _stake_to_fees_ratios(stake, fees)
+    # The best ratio counts this agreement at the dearest fee among the rows that set the
+    # scale, so a row asking less still scores higher but cannot push the others down.
+    dearest = float(own_fees[sets_scale].max())
+    at_dearest = _stake_to_fees_ratios(stake, fees + (dearest - own_fees).clip(lower=0))
     best = float(ratios[sets_scale].max())
     if not best > minimum:
         why = _no_ratio_above_minimum(best, minimum)
         _warn_about_leaving_stake_to_fees_out("best_ratio", why)
         return left_out
     _warn_about_missing_stake(merged, stake.isna())
-    return _score_ratios(ratios, sets_scale, minimum).mask(stake.isna(), 0.0)
+    return _score_ratios(ratios, sets_scale, minimum, at_dearest).mask(stake.isna(), 0.0)
 
 
 def contract_minimum_ratio(scores: pd.DataFrame) -> Optional[float]:
@@ -1399,22 +1403,35 @@ def _stake_to_fees_ratios(stake: pd.Series, fees: pd.Series) -> pd.Series:
     return ratios.mask(no_fees & (stake > 0), np.inf).mask(no_fees & (stake <= 0), 0.0)
 
 
-def _score_ratios(ratios: pd.Series, sets_scale: pd.Series, minimum: float) -> pd.Series:
+def _score_ratios(
+    ratios: pd.Series,
+    sets_scale: pd.Series,
+    minimum: float,
+    scale_ratios: Optional[pd.Series] = None,
+) -> pd.Series:
     """Score each stake-to-fees ratio as log(ratio / minimum) / log(best / minimum), held to
-    [0, 1]: 0 at the contract minimum or below, 1 at the best or above. The best is the highest
-    finite ratio among the rows that set the scale, or among all rows when none of theirs is
-    finite. An infinite ratio always scores 1, and beside one a best at or below the minimum
-    scores every finite ratio 0. A missing ratio is the caller's to score.
+    [0, 1]: 0 at the contract minimum or below, 1 at the best or above. The best comes from
+    scale_ratios (see _best_ratio), or from ratios when they are not given or their best is not
+    above the minimum. An infinite ratio always scores 1, and beside one a best at or below the
+    minimum scores every finite ratio 0. A missing ratio is the caller's to score.
     """
-    finite = pd.Series(np.isfinite(ratios), index=ratios.index)
-    scale = ratios[finite & sets_scale]
-    if scale.empty:
-        scale = ratios[finite]
-    best = float(scale.max()) if not scale.empty else math.nan
+    best = math.nan if scale_ratios is None else _best_ratio(scale_ratios, sets_scale)
+    if not best > minimum:
+        best = _best_ratio(ratios, sets_scale)
     if best > minimum:
         steps = np.log(ratios.clip(lower=minimum) / minimum) / math.log(best / minimum)
         return cast(pd.Series, steps.clip(upper=1.0))
     return pd.Series(0.0, index=ratios.index).mask(ratios == np.inf, 1.0)
+
+
+def _best_ratio(ratios: pd.Series, sets_scale: pd.Series) -> float:
+    """The highest finite ratio among the rows that set the scale, or among all rows when none
+    of theirs is finite, NaN when no ratio is finite."""
+    finite = pd.Series(np.isfinite(ratios), index=ratios.index)
+    scale = ratios[finite & sets_scale]
+    if scale.empty:
+        scale = ratios[finite]
+    return float(scale.max()) if not scale.empty else math.nan
 
 
 def _normalize_base_price_per_epoch(

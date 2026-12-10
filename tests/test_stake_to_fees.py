@@ -5,10 +5,11 @@ fees, the DIPs fees dipper holds for it, and, outside the deployment's group, it
 this agreement: its base price plus its per-entity price for the deployment's latest entity
 count, held to the agreement cap and turned from 30 days into 28. The score is 0 at the
 contract minimum stake-to-fees ratio and 1 at the best ratio among the indexers the request can
-keep or pick, on a log scale between them. An indexer with no stake reading scores 0, unless no
-indexer that sets the scale has one: the factor is then left out and counts as 1, so selection
-carries on with the other 4. It is left out too when none of them has a ratio above the
-contract minimum.
+keep or pick, on a log scale between them. The best ratio counts this agreement at the dearest
+fee among them, so a tiny price can't push the others down. An indexer with no stake reading
+scores 0, unless no indexer that sets the scale has one: the factor is then left out and counts
+as 1, so selection carries on with the other 4. It is left out too when none of them has a
+ratio above the contract minimum.
 """
 
 import logging
@@ -379,12 +380,14 @@ class TestGroupMembers:
     @pytest.mark.parametrize("held", [None, 0.0, 100.0], ids=["not-sent", "zero", "small"])
     def test_a_members_figure_counts_as_dipper_sent_it(self, held):
         """However small, dipper's figure is what A is paid, so its fees are 720 plus that, and
-        neither its own price nor the entity count adds anything."""
+        neither its own price nor the entity count adds anything. The cap holds A's own fee to
+        the others' 280, so it doesn't change the dearest fee the best ratio counts."""
         fees = {} if held is None else {"A": held}
 
         table = self.TABLE().assign(price_per_entity=[300.0, 0.0, 0.0])
+        terms = {"entity_count": 10**12, "agreement_cap": PRICE}
 
-        member, _, _ = _scores(table, dips_fees=fees, members=["A"], entity_count=10**12)
+        member, _, _ = _scores(table, dips_fees=fees, members=["A"], **terms)
 
         assert member == pytest.approx(math.log(100_000 / (720 + (held or 0)) / 10) / math.log(100))
 
@@ -417,6 +420,51 @@ class TestWhoSetsTheBestRatio:
 
         scores = processor.data.set_index("indexer")[STAKE_TO_FEES]
         assert scores.tolist() == pytest.approx([1.0, 1.0, 0.5])
+
+
+class TestTheBestRatioCountsTheDearestFee:
+    """The best ratio counts this agreement at the dearest fee among the indexers that set the
+    scale. Each is still scored at its own price, so one asking less scores higher, up to 1, but
+    it cannot push the others' scores down."""
+
+    @staticmethod
+    def _table(price_of_d: float, stake_of_d: float = 100_000.0) -> pd.DataFrame:
+        """A, B and C ask 300, a fee of 280, beside 720 of query fees: ratios of 100, 400 and
+        1,000. D has no query fees."""
+        return _table(
+            [100_000.0, 400_000.0, 1_000_000.0, stake_of_d],
+            [720.0, 720.0, 720.0, 0.0],
+            base_price_per_epoch=[PRICE, PRICE, PRICE, price_of_d],
+        )
+
+    @pytest.mark.parametrize("price", [1.0, 1e-6, 0.0], ids=["1-grt", "a-millionth", "nothing"])
+    def test_a_tiny_price_scores_1_and_moves_no_one_else(self, price):
+        """At its own price D's ratio is over 100,000, or has no limit. At the dearest fee, 280,
+        it is 357, below C's 1,000, which stays the best."""
+        *others, d = _scores(self._table(price))
+
+        assert others == pytest.approx([0.5, math.log(40) / math.log(100), 1.0])
+        assert d == 1.0
+
+    def test_a_cheap_indexer_with_more_stake_sets_it_at_the_dearest_fee(self):
+        """D's 2,800,000 over 280 is 10,000, so C's 1,000 scores 2/3 and A's 100 scores 1/3."""
+        scores = _scores(self._table(1.0, stake_of_d=2_800_000.0))
+
+        assert scores == pytest.approx([1 / 3, math.log(40) / math.log(1_000), 2 / 3, 1.0])
+
+    def test_a_cheap_member_moves_no_one_else(self):
+        """Dipper's figure holds D's 0.93 for this agreement. Counted at 280 instead, D's ratio
+        is 357, below C's 1,000."""
+        scores = _scores(self._table(1.0), dips_fees={"D": 28 / 30}, members=["D"])
+
+        assert scores == pytest.approx([0.5, math.log(40) / math.log(100), 1.0, 1.0])
+
+    def test_own_prices_set_it_when_no_ratio_at_the_dearest_fee_beats_the_minimum(self):
+        """At 280 every ratio is at or below 10, but A's own is 2,143, so A scores 1 and the
+        factor stays in."""
+        table = _table([2_000.0, 5_000.0], [0.0, 720.0], base_price_per_epoch=[1.0, PRICE])
+
+        assert _scores(table) == pytest.approx([1.0, 0.0])
 
 
 class TestMissingStake:
