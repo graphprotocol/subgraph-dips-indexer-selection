@@ -1,7 +1,7 @@
 """GET /scores/weighted and POST /get-score score each indexer per chain, and only per chain.
 
 An indexer's total belongs to a chain: the prices and freshness that go into it only exist
-there. Each chain's entry carries the indexer's total, its 4 factors and their parts, and the
+there. Each chain's entry carries the indexer's total, its 5 factors and their parts, and the
 indexer's queries on that chain, from the score job's queries_by_chain, so a reader who wants
 1 number per indexer can take the query-weighted average of its chain totals.
 """
@@ -32,7 +32,8 @@ def client() -> TestClient:
         {
             "indexer": [ABC, XYZ, ODD],
             "norm_lat_lin_reg_coefficient": [0.8, 0.6, 0.4],
-            "norm_stake_to_fees": [0.5, 0.65, 0.3],
+            "counted_stake": [200_000e18, 2_000_000e18, 20_000e18],
+            "total_query_fees": [10.0, 10.0, 10.0],
             "% up_x": [98.5, 100.0, 90.0],
             "average_status": [0.985, 1.0, 0.9],
             "dips_info_available": [True, True, True],
@@ -90,7 +91,7 @@ def test_each_chains_entry_keeps_its_total_factors_and_components(client):
     arbitrum = entries[ABC]["chains"]["arbitrum-one"]
 
     assert set(arbitrum) == {"weighted_score", "components", "factors", "queries"}
-    assert set(arbitrum["factors"]) == {"uptime", "freshness", "quality", "value"}
+    assert set(arbitrum["factors"]) == {"uptime", "freshness", "quality", "value", "stake_to_fees"}
     assert arbitrum["weighted_score"] == pytest.approx(math.prod(arbitrum["factors"].values()))
     assert arbitrum["components"]["base_price"] == pytest.approx(0.0)
     single = client.post("/get-score", json={"indexer_id": ABC}).json()
@@ -128,6 +129,8 @@ def _client_with_queries(queries_by_chain) -> TestClient:
             "indexer": [ABC, XYZ],
             "% up_x": [98.5, 100.0],
             "average_status": [0.985, 1.0],
+            "counted_stake": [200_000e18, 2_000_000e18],
+            "total_query_fees": [10.0, 10.0],
             "dips_info_available": [True, True],
             "dips_supported_networks": ['["arbitrum-one"]', '["arbitrum-one"]'],
             "dips_min_grt_per_30_days": ['{"arbitrum-one": "100"}', '{"arbitrum-one": "50"}'],
@@ -231,13 +234,15 @@ def test_scores_weighted_reports_the_constants_the_scores_are_worked_out_with(cl
     assert formula == {
         "share_exponent": 6,
         "quality_weights": {"success_rate": 0.2, "latency": 0.8},
-        "value_weights": {"stake_to_fees": 0.45, "base_price": 0.45, "price_per_entity": 0.1},
+        "value_weights": {"base_price": 0.8, "price_per_entity": 0.2},
+        "contract_minimum_stake_to_fees_ratio": 10,
         "blend_prior_queries": 250,
         "blend_full_weight_queries": 10_000,
         "freshness_min_checks": 10_080,
     }
     components = _weighted(client)[ABC]["chains"]["arbitrum-one"]["components"]
     assert {*formula["quality_weights"], *formula["value_weights"]} <= set(components)
+    assert "stake_to_fees" in components
 
 
 def test_the_constants_come_with_scores_not_yet_loaded():

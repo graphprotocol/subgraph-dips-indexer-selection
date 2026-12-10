@@ -3,8 +3,9 @@
 The page explains the score for readers who would rather check the maths than the code. Its
 constants table names the code constant behind every number, and this test checks each one the
 service owns; the score job's are checked by test_scoring_doc_job_constants.py among the
-cronjob tests. It also checks the weights written in the equations for quality and value, and
-recomputes the page's worked example and latency table with the code. The prose is not checked.
+cronjob tests. It also checks the factors in the total's equation and the weights in the
+equations for quality and value, and recomputes the page's worked example and its latency and
+stake-to-fees tables with the code. The prose is not checked.
 """
 
 import importlib
@@ -17,10 +18,13 @@ import pytest
 
 from iisa.freshness import freshness_score
 from iisa.indexer_selection import (
+    FALLBACK_CONTRACT_MINIMUM_RATIO,
     QUALITY_WEIGHTS,
+    SCORE_FACTORS,
     VALUE_WEIGHTS,
     _score_factors,
     _score_latency_ms,
+    _score_ratios,
 )
 from iisa.share_score import shaped_share
 
@@ -82,9 +86,16 @@ def test_each_constant_matches_the_code(code, value):
 LETTERS = {
     "S": "success_rate",
     "L": "lat_lin_reg_coefficient",
-    "K": "stake_to_fees",
     "P": "base_price_per_epoch",
     "E": "price_per_entity",
+}
+# The page's letter for each factor of the total.
+FACTOR_LETTERS = {
+    "U": "uptime",
+    "F": "freshness",
+    "Q": "quality",
+    "V": "value",
+    "K": "stake_to_fees",
 }
 
 
@@ -96,7 +107,7 @@ def _equation(start: str) -> str:
 
 
 def _weights(terms: str) -> dict[str, float]:
-    """{metric: weight} from terms written like ``0.45 \\, K + 0.45 \\, P``."""
+    """{metric: weight} from terms written like ``0.8 \\, P + 0.2 \\, E``."""
     pairs = re.findall(r"([0-9.]+) \\, ([A-Z])", terms)
     return {LETTERS[letter]: float(weight) for weight, letter in pairs}
 
@@ -106,6 +117,27 @@ def _weights(terms: str) -> dict[str, float]:
 )
 def test_the_quality_and_value_equations_match_the_code(start, weights):
     assert _weights(_equation(start)) == pytest.approx(dict(weights))
+
+
+def test_the_total_equation_multiplies_the_codes_factors():
+    letters = re.findall(r"[A-Z]", _equation(r"\text{total} =").split("=", 1)[1])
+
+    assert tuple(FACTOR_LETTERS[letter] for letter in letters) == SCORE_FACTORS
+
+
+def _stake_to_fees_scores(ratios: list[float]) -> pd.Series:
+    """Each ratio's score when all of them set the scale, so the highest is the best ratio."""
+    values = pd.Series(ratios)
+    every = pd.Series(True, index=values.index)
+    return _score_ratios(values, every, FALLBACK_CONTRACT_MINIMUM_RATIO)
+
+
+def test_the_stake_to_fees_table_matches_the_scale():
+    rows = _table("Stake-to-fees ratio")
+
+    scores = _stake_to_fees_scores([_number(ratio) for ratio, _ in rows]).round(3).tolist()
+
+    assert scores == [float(score) for _, score in rows]
 
 
 def test_the_latency_table_matches_the_curve():
@@ -118,8 +150,10 @@ def test_the_latency_table_matches_the_curve():
 
 
 def test_the_worked_example_adds_up():
-    """The page gives each indexer's raw readings and K, P and E; the code works out the rest."""
+    """The page gives each indexer's raw readings, P and E, and its stake-to-fees ratio; the
+    code works out the rest, taking the better of the 2 ratios as the best ratio."""
     rows = {row[0]: row[1:] for row in _table("")}
+    stake_to_fees = _stake_to_fees_scores([_number(r) for r in rows["Stake-to-fees ratio"]])
 
     def readings(column: int) -> dict[str, float]:
         def read(label: str) -> float:
@@ -132,7 +166,7 @@ def test_the_worked_example_adds_up():
             "norm_lat_lin_reg_coefficient": float(
                 _score_latency_ms(pd.Series([read("Latency")])).iloc[0]
             ),
-            "norm_stake_to_fees": read("K, economic security"),
+            "norm_stake_to_fees": float(stake_to_fees.iloc[column]),
             "norm_base_price_per_epoch": read("P, price per 30 days"),
             "norm_price_per_entity": read("E, price per billion entities"),
         }
@@ -145,6 +179,7 @@ def test_the_worked_example_adds_up():
         "freshness": "F, freshness",
         "quality": "Q, quality",
         "value": "V, value",
+        "stake_to_fees": "K, stake-to-fees",
         "total": "Total",
     }
     for column, label in labels.items():

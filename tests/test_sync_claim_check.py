@@ -322,9 +322,10 @@ def _record(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
         "lat_normalized_score": 0.7,
         "uptime_score": 0.99,
         "success_rate": success_rate,
-        "stake_to_fees": 100.0,
+        "stake_to_fees": 10_000_000.0,
         "total_query_fees": 10.0,
-        "last_known_slashable_stake": 1_000.0,
+        # Enough for every indexer to score 1 on stake-to-fees, whichever price sets the fee.
+        "counted_stake": 100_000_000e18,
         "org": f"org-{indexer[2:4]}",
         "dst_lat": int(indexer[2:4], 16) / 4,
         "dst_lon": 4.9,
@@ -339,11 +340,10 @@ def _record(indexer: str, success_rate: float, **changes: Any) -> dict[str, Any]
 
 # By score alone D is the best pick, then C, then B; A is the worst.
 RECORDS = [_record(A, 0.970), _record(B, 0.975), _record(C, 0.980), _record(D, 0.990)]
-# M is a weak indexer scoring under 0.45: less than the 0.60 a synced candidate needs once the
-# group has a synced member, and not enough to replace anyone. Beside it A, B, C and D all score
-# over 0.60. X is a failing indexer scoring about 0.03, which selection replaces when a candidate
-# beats it by more than 0.50.
-_WEAK = {"uptime_score": 0.5, "stake_to_fees": 0.0001}
+# M is a weak indexer, totalling about 1% of the best: far under the 60% a synced candidate needs
+# once the group has a synced member, and too little to replace anyone. X is a failing indexer
+# totalling less still, which selection replaces when it is a member.
+_WEAK = {"uptime_score": 0.5}
 _FAILING = {
     **_WEAK,
     "lat_normalized_score": 0.0,

@@ -22,6 +22,7 @@ from hypothesis import HealthCheck, settings
 from iisa import indexer_selection
 from iisa.indexer_selection import (
     LATENCY_FALLBACK_WARNING_MINUTES,
+    STAKE_WARNING_MINUTES,
     DeploymentId,
     EthAddressStr,
     IndexerId,
@@ -122,3 +123,9 @@ def fresh_latency_fallback_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
         "_LATENCY_FALLBACK_WARNINGS",
         LogLimit(LATENCY_FALLBACK_WARNING_MINUTES),
     )
+
+
+@pytest.fixture(autouse=True)
+def fresh_stake_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own limit on the warnings about stake, for the same reason."""
+    monkeypatch.setattr(indexer_selection, "_STAKE_WARNINGS", LogLimit(STAKE_WARNING_MINUTES))

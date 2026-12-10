@@ -36,7 +36,7 @@ def _score_record(indexer: str) -> dict:
         "success_rate": 0.98,
         "stake_to_fees": 1_500.0,
         "total_query_fees": 2_000.0,
-        "last_known_slashable_stake": 3_000_000.0,
+        "counted_stake": 3_000_000e18,
         "norm_uptime_score": 0.9,
         "norm_success_rate": 0.85,
         "org": "Example Hosting",
@@ -223,7 +223,6 @@ def test_with_only_a_read_token_the_pushes_stay_open(tokens, method, path, body)
 
 
 # --- Whitespace around a configured token ---------------------------------------------------
-#
 # A secret made from a file often ends in a newline that no caller sends, and the caller's token
 # has its whitespace stripped before it is compared. So the configured tokens are stripped too.
 

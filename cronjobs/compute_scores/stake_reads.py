@@ -1,10 +1,10 @@
 """When each run read stake from the network subgraph, and reusing an earlier run's reading.
 
-A stake answer is indexed by indexer and holds the slashable stake, the query fees from the
-replay, their ratio, and the time the stake was read, which the scores carry to iisa. When a
-run cannot read stake it may reuse what an earlier run read: stake and fees barely move in a
-day, so a reading a day or 2 old is closer to the truth than leaving the heaviest selection
-signal the same for every indexer.
+A stake answer is indexed by indexer and holds the stake counted_stake reads, the query fees
+from the replay, their ratio, and the time the stake was read, which the scores carry to iisa.
+When a run cannot read stake it may reuse what an earlier run read: stake and fees barely move
+in a day, so a reading a day or 2 old is closer to the truth than leaving the heaviest
+selection signal the same for every indexer.
 """
 
 import logging
@@ -17,16 +17,25 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "last_known_slashable_stake"]
+# Counted stake in wei, as read_counted_stake reads it: own stake plus delegation the contract lets
+# count, whether or not that delegation can be slashed.
+COUNTED_STAKE = "counted_stake"
+# Another name for counted stake, pushed too for readers not yet moved to COUNTED_STAKE. Rows from
+# earlier job versions have only this name, holding own stake with no delegation, so none is reused.
+LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
+
+# SubgraphService's stake-to-fees ratio, read with the stake, which iisa scores stake-to-fees from.
+CONTRACT_MINIMUM_RATIO = "contract_minimum_stake_to_fees_ratio"
+
+STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", COUNTED_STAKE, CONTRACT_MINIMUM_RATIO]
 
 # When the stake in a row was read from the network subgraph. Missing for an indexer whose
 # stake the run does not have, and in the fallback scores, which never read stake.
 STAKE_READ_AT = "stake_read_at"
 
-# A stake reading or a quality measurement may be reused while it is less than this old. The
-# job runs daily at 09:00 UTC, so a failed run finds one about 24 hours old, the next about 48
-# and the next about 72. 60 sits halfway between the 2nd and 3rd, so exactly 2 runs in a row
-# can reuse it and a slow or late run does not change which ones do.
+# A stake reading or quality measurement may be reused while younger than this. The job runs daily
+# at 09:00 UTC, so failed runs find one about 24, 48 and 72 hours old: 60 lets exactly 2 runs in a
+# row reuse it, and a slow or late run does not change which.
 REUSE_LIMIT = timedelta(hours=60)
 
 
@@ -46,18 +55,16 @@ def no_stake() -> pd.DataFrame:
 
 
 def stake_to_fees(stake: pd.Series, fees: pd.Series) -> pd.Series:
-    """Slashable stake over query fees; an indexer with no fees gets NaN, not infinity."""
+    """Stake over query fees; an indexer with no fees gets NaN, not infinity."""
     return stake / fees.replace(0.0, float("nan"))
 
 
 def reusable_stake(reply: Any, now: datetime) -> pd.DataFrame:
     """The stake in iisa's GET /scores reply that may still be reused at now, as a stake answer.
 
-    A row counts only with a read time less than REUSE_LIMIT before now, so neither the
-    fallback scores, which never read stake, nor scores pushed before read times were recorded
-    are reused. A reused row keeps its original read time, so reuse cannot chain for ever. Its
-    stake and fees must be numbers of at least 0, and their ratio is worked out again from them.
-    An indexer listed more than once is left out, since its rows could disagree.
+    A row counts only with counted stake and a read time under REUSE_LIMIT old, so the fallback
+    scores, pushes without read times and an earlier job's own stake alone are never reused. A
+    reused row keeps its read time, so reuse cannot chain. An indexer listed twice is left out.
     """
     rows = held_rows(reply)
     checked = [_check_row(row, now) for row in rows]
@@ -76,13 +83,11 @@ def reusable_stake(reply: Any, now: datetime) -> pd.DataFrame:
 
 
 def leave_out_unread(merged: pd.DataFrame, lookup_started: datetime) -> pd.DataFrame:
-    """On a run that reused an earlier stake reading, leave out the indexers that have none.
-
-    A reading stamped before this run's lookup began can only be a reused one. An indexer with
-    no reading would then go out with stake missing beside indexers with real stake, and iisa
-    scores missing stake as the best: a rank nobody measured. So it waits for a run that reads
-    its stake. When no indexer has a reading, every row is kept, as stake is then missing for
-    all alike; and when the lookup worked, nothing was reused and every row is kept too.
+    """On a run that reused an earlier stake reading, one stamped before this run's lookup
+    began, leave out the indexers that have no reading. Sent with stake missing beside real
+    stake, one would score 0 on stake-to-fees in iisa and so total 0: a rank nobody measured.
+    So it waits for a run that reads its stake. Every row is kept when no indexer has a
+    reading, as iisa then leaves stake-to-fees out, and when the lookup worked.
     """
     if STAKE_READ_AT not in merged.columns:
         return merged
@@ -113,9 +118,7 @@ def _stake_answer(rows: list[dict]) -> pd.DataFrame:
     """A stake answer from checked rows, with the ratio worked out again from stake and fees."""
     answer = pd.DataFrame(rows).set_index("indexer")
     answer.index = answer.index.astype("str")
-    answer["stake_to_fees"] = stake_to_fees(
-        answer["last_known_slashable_stake"], answer["total_query_fees"]
-    )
+    answer["stake_to_fees"] = stake_to_fees(answer[COUNTED_STAKE], answer["total_query_fees"])
     answer[STAKE_READ_AT] = pd.to_datetime(answer[STAKE_READ_AT], utc=True)
     return answer[[*STAKE_COLUMNS, STAKE_READ_AT]]
 
@@ -123,8 +126,10 @@ def _stake_answer(rows: list[dict]) -> pd.DataFrame:
 def _check_row(row: dict, now: datetime) -> Union[dict, str]:
     """The parts of 1 held row a run may reuse, or why it may not."""
     indexer = row.get("indexer")
+    if COUNTED_STAKE not in row:
+        return "from a job that predates counted stake"
     read_at = read_time(row.get(STAKE_READ_AT))
-    stake = _amount(row.get("last_known_slashable_stake"))
+    stake = _amount(row.get(COUNTED_STAKE))
     fees = _amount(row.get("total_query_fees"))
     if read_at is None:
         return "without a read time"
@@ -132,10 +137,12 @@ def _check_row(row: dict, now: datetime) -> Union[dict, str]:
         return "read too long ago or in the future"
     if not isinstance(indexer, str) or stake is None or fees is None:
         return "with an unreadable indexer, stake or fees"
+    # A row from a job before the minimum was sent has none, and iisa then uses its own.
     return {
         "indexer": indexer,
-        "last_known_slashable_stake": stake,
+        COUNTED_STAKE: stake,
         "total_query_fees": fees,
+        CONTRACT_MINIMUM_RATIO: _amount(row.get(CONTRACT_MINIMUM_RATIO)) or None,
         STAKE_READ_AT: read_at,
     }
 

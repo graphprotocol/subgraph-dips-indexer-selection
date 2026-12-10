@@ -1,6 +1,6 @@
 """Shared GraphQL pagination helper for querying Graph Network subgraphs.
 
-Both the indexer discovery below and the stake data path (redpanda.py) need
+Both the indexer discovery below and the stake read (counted_stake.py) need
 cursor-based pagination over subgraph entities. This module provides a single
 implementation so the pagination logic, error handling, and page-size defaults
 live in one place. Indexer discovery lives here rather than in processing.py so
@@ -10,7 +10,7 @@ the sync-status fetcher can use it without loading the scoring libraries.
 import logging
 import re
 import time
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Mapping, Optional, Set
 from urllib.parse import urlparse
 
 import requests
@@ -115,17 +115,62 @@ retry_subgraph_read = retry(
 )
 
 
+def _post_query(url: str, query: str, variables: Mapping[str, object]) -> dict:
+    """Send 1 GraphQL query and return its ``data``. Raises SubgraphResponseError on GraphQL
+    errors or a reply without data; ``requests`` errors keep their type, with any API key
+    masked, so callers can choose what to retry.
+    """
+    try:
+        response = requests.post(
+            url, json={"query": query, "variables": dict(variables)}, timeout=30
+        )
+        response.raise_for_status()
+    except requests.RequestException as e:
+        # requests writes the full URL into its error messages. Re-raise the same type so
+        # callers' retry rules still match, with the key masked; "from None" keeps the
+        # original error, and its unmasked message, out of any traceback a caller logs.
+        raise type(e)(redact_url(str(e)), response=e.response) from None
+    data = response.json()
+
+    if "errors" in data:
+        raise SubgraphResponseError(
+            f"GraphQL errors: {data['errors']}",
+            retryable=not _graphql_errors_are_permanent(data["errors"]),
+        )
+
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        raise SubgraphResponseError(f"subgraph reply has no data: {data}")
+    return payload
+
+
+BLOCK_NUMBER_QUERY = "{ _meta { block { number } } }"
+
+
+def read_block_number(url: str) -> int:
+    """The latest block of the copy of the subgraph that answers. A query that names this
+    block is answered as of it, whichever copy a gateway then asks. Raises when the reply
+    holds no block number.
+    """
+    meta = _post_query(url, BLOCK_NUMBER_QUERY, {}).get("_meta")
+    block = meta.get("block") if isinstance(meta, dict) else None
+    number = block.get("number") if isinstance(block, dict) else None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 0:
+        raise SubgraphResponseError(f"subgraph reply has no block number: {meta!r:.200}")
+    return number
+
+
 def paginate_subgraph_query(
     url: str,
     query: str,
     entity: str = "indexers",
     page_size: int = 1000,
+    variables: Optional[Mapping[str, object]] = None,
 ) -> List[dict]:
     """Return every ``entity`` across pages, paging on an ``id_gt`` cursor until a short page.
 
     ``query`` must take ``$first`` (Int!) and ``$lastId`` (String!) and order by ``id``.
-    Raises SubgraphResponseError on GraphQL errors; ``requests`` errors keep their type,
-    with any API key masked, so callers can choose what to retry.
+    ``variables`` holds any others it takes, sent with every page. Raises as _post_query does.
     """
     last_id = ""
     all_entities: List[dict] = []
@@ -141,29 +186,8 @@ def paginate_subgraph_query(
     while True:
         page_num += 1
         t0 = time.monotonic()
-        try:
-            response = requests.post(
-                url,
-                json={"query": query, "variables": {"first": page_size, "lastId": last_id}},
-                timeout=30,
-            )
-            response.raise_for_status()
-        except requests.RequestException as e:
-            # requests writes the full URL into its error messages. Re-raise the same type so
-            # callers' retry rules still match, with the key masked; "from None" keeps the
-            # original error, and its unmasked message, out of any traceback a caller logs.
-            raise type(e)(redact_url(str(e)), response=e.response) from None
-        data = response.json()
-
-        if "errors" in data:
-            raise SubgraphResponseError(
-                f"GraphQL errors: {data['errors']}",
-                retryable=not _graphql_errors_are_permanent(data["errors"]),
-            )
-
-        payload = data.get("data")
-        if not isinstance(payload, dict):
-            raise SubgraphResponseError(f"subgraph reply has no data: {data}")
+        paging = {"first": page_size, "lastId": last_id}
+        payload = _post_query(url, query, {**(variables or {}), **paging})
         page = payload.get(entity) or []
         elapsed = time.monotonic() - t0
         logger.info(
@@ -213,7 +237,6 @@ def _query_indexer_urls(network_subgraph_url: str) -> Dict[str, str]:
 
 def discover_indexers_from_network_subgraph(network_subgraph_url: str) -> Dict[str, str]:
     """Return {address: url} for every indexer the network subgraph lists with a URL.
-
     Redpanda only sees indexers the gateway has routed to, so this lookup finds new ones.
     Raises when the URL is unset or unusable, the subgraph can't be read or it lists no one:
     without URLs every indexer fails its DIPs probe, selection picks no one and dipper

@@ -18,12 +18,21 @@ its daily score-computation job and its hourly sync-status fetcher.
 
 The CronJob runs once a day. It replays gateway query data from Redpanda and reads
 indexer stake from the Graph Network subgraph, computes each indexer's scores, and
-POSTs them to the IISA service. When the stake read fails, it reads the scores the
-service holds and reuses each indexer's stake and fees from them if they were read
-less than 60 hours ago, so 2 failed days in a row can reuse a reading and a third
-cannot. An indexer with no such reading is left out that day, since stake sent as
-missing beside real stake would score as the best; if no indexer has one, all stay
-in, with stake missing for all alike.
+POSTs them to the IISA service. The stake is what counts when an indexer collects fees
+through SubgraphService: its own stake in its provision to SubgraphService plus
+delegation up to SubgraphService's delegation ratio times its own stake, without
+tokens that are thawing. The job needs no address for SubgraphService: it is the 1
+data service in the subgraph with a stake-to-fees ratio set. A subgraph that does not
+list exactly 1 such data service with a delegation ratio counts as a failed stake
+read, as the job never guesses the ratio.
+
+When the stake read fails, the job reads the scores the service holds and reuses each
+indexer's stake and fees from them if they were read less than 60 hours ago, so 2
+failed days in a row can reuse a reading and a third cannot. An indexer with no such
+reading is left out that day, since stake sent as missing beside real stake would
+score 0 on stake-to-fees and so total 0, a rank nobody measured; if no indexer has
+one, all stay in, with stake missing for all alike, and the service leaves
+stake-to-fees out of its scores.
 
 When the replay itself fails, the run has no quality scores of its own. It still reads
 today's prices and indexer list, and carries each indexer's quality, stake and fees

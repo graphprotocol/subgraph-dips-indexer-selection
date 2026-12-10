@@ -186,7 +186,7 @@ class DataManager:
     Loads pre-computed indexer scores from the configured provider.
 
     Scores are computed daily by a CronJob and include latency regression
-    coefficients, uptime, success rate, and economic security metrics.
+    coefficients, uptime, success rate, stake and fees.
     Accepts any object with a fetch_indexer_scores() method — currently
     FileScoreLoader.
     """

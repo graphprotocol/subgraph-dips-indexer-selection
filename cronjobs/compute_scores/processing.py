@@ -42,7 +42,13 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_squared_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from stake_reads import STAKE_READ_AT, leave_out_unread, utc_now
+from stake_reads import (
+    CONTRACT_MINIMUM_RATIO,
+    COUNTED_STAKE,
+    STAKE_READ_AT,
+    leave_out_unread,
+    utc_now,
+)
 
 if TYPE_CHECKING:
     import aiohttp
@@ -1117,10 +1123,11 @@ def transform_to_scores_schema(merged: pd.DataFrame) -> pd.DataFrame:
     scores[SUCCESS_RATE_BY_CHAIN] = merged.get(SUCCESS_RATE_BY_CHAIN)
     scores[QUERIES_BY_CHAIN] = merged.get(QUERIES_BY_CHAIN)
 
-    # Economic security metrics
+    # Stake and fees
     scores["stake_to_fees"] = merged.get("stake_to_fees")
     scores["total_query_fees"] = merged.get("total_query_fees", 0.0)
-    scores["last_known_slashable_stake"] = merged.get("last_known_slashable_stake", 0.0)
+    scores[COUNTED_STAKE] = merged.get(COUNTED_STAKE, 0.0)
+    scores[CONTRACT_MINIMUM_RATIO] = merged.get(CONTRACT_MINIMUM_RATIO)
     scores[STAKE_READ_AT] = merged.get(STAKE_READ_AT)
 
     # Organization/location
@@ -1990,7 +1997,8 @@ def compute_degraded_scores(indexer_urls: Dict[str, str]) -> pd.DataFrame:
     scores["dst_lat"] = None
     scores["dst_lon"] = None
     scores["total_query_fees"] = 0.0
-    scores["last_known_slashable_stake"] = 0.0
+    scores[COUNTED_STAKE] = 0.0
+    scores[CONTRACT_MINIMUM_RATIO] = None
     # Never read from the network, so a later run can never take these zeros for stake.
     scores[STAKE_READ_AT] = None
     # Nor measured from the replay, so these equal scores can never pass for a measurement.

@@ -45,7 +45,6 @@ from iisa.indexer_selection import (
     _normalize_latency,
     _normalize_metrics,
     _normalize_price_per_entity,
-    _normalize_stake_to_fees,
     _normalize_success_rate,
     _normalize_uptime,
 )
@@ -57,11 +56,13 @@ DEPLOYMENT = "QmPropertyTestDeployment"
 ENTITY_COLUMN = "dips_min_grt_per_billion_entities_per_30_days"
 INDEXER_IDS = [f"0x{number:040x}" for number in range(1, 9)]
 NORM_COLUMNS = [
-    f"norm_{metric}" for metric in ["uptime_score", "freshness", *QUALITY_WEIGHTS, *VALUE_WEIGHTS]
+    f"norm_{metric}"
+    for metric in ["uptime_score", "freshness", *QUALITY_WEIGHTS, *VALUE_WEIGHTS, "stake_to_fees"]
 ]
 # Left out rather than scored 0 where there is nothing to score: freshness, on a chain whose
-# checks don't yet cover 7 days, or a table without a freshness column.
-LEFT_OUT_WHEN_MISSING = {"norm_freshness"}
+# checks don't yet cover 7 days, or a table without a freshness column, and stake-to-fees, in
+# a table where no indexer that sets the scale has a stake reading.
+LEFT_OUT_WHEN_MISSING = {"norm_freshness", "norm_stake_to_fees"}
 # Deep enough to exhaust the JSON decoder's recursion limit.
 DEEPLY_NESTED = "[" * 2_000 + "]" * 2_000
 # An integer longer than Python reads from text by default (4,300 digits).
@@ -380,7 +381,6 @@ float_series = st.lists(any_floats, max_size=10).map(lambda values: pd.Series(va
     [
         _normalize_generic,
         _normalize_latency,
-        _normalize_stake_to_fees,
         _normalize_uptime,
         _normalize_success_rate,
     ],
@@ -420,13 +420,14 @@ RAW_METRICS = {
     SEL_LATENCY_CI: st.floats(min_value=0, max_value=5),
     "% up_x": st.floats(min_value=0, max_value=100),
     "average_status": st.floats(min_value=0, max_value=1),
-    "stake_to_fees": st.floats(min_value=0, max_value=1e6),
+    "counted_stake": st.floats(min_value=0, max_value=1e27),
+    "total_query_fees": st.floats(min_value=0, max_value=1e6),
     "base_price_per_epoch": st.floats(min_value=0, max_value=1e6),
     "price_per_entity": st.floats(min_value=0, max_value=1e6),
     "freshness": st.floats(min_value=0, max_value=1),
 }
-# Scores the CronJob ships already normalised. The service keeps latency and stake_to_fees as
-# they are and recomputes uptime and success rate, so their copies here must be ignored.
+# Scores the CronJob ships already normalised. The service keeps latency as it is and works
+# out stake-to-fees, uptime and success rate itself, so their copies here must be ignored.
 CARRIED_NORMS = [
     "norm_lat_lin_reg_coefficient",
     "norm_stake_to_fees",
@@ -457,7 +458,7 @@ def metric_tables(draw: st.DrawFn) -> pd.DataFrame:
 @given(table=metric_tables())
 # Text, or a column holding only None, raised inside normalisation, so selection scored
 # every indexer on whichever metrics were done before the error.
-@example(table=pd.DataFrame({"indexer": INDEXER_IDS[:2], "stake_to_fees": [0.0, "abc"]}))
+@example(table=pd.DataFrame({"indexer": INDEXER_IDS[:2], "counted_stake": [0.0, "abc"]}))
 @example(table=pd.DataFrame({"indexer": INDEXER_IDS[:1], "average_status": [None]}))
 # A carried-over norm_ score was kept as pushed, so a value of 2 or inf outranked everyone.
 @example(table=pd.DataFrame({"indexer": INDEXER_IDS[:1], "norm_stake_to_fees": [2.0]}))
@@ -477,7 +478,6 @@ def test_normalised_metrics_are_finite_and_within_unit_range(table):
 RAW_TO_NORM = {
     SEL_LATENCY_CI: "norm_lat_lin_reg_coefficient",
     "% up_x": "norm_uptime_score",
-    "stake_to_fees": "norm_stake_to_fees",
     "average_status": "norm_success_rate",
     "base_price_per_epoch": "norm_base_price_per_epoch",
     "price_per_entity": "norm_price_per_entity",
@@ -498,8 +498,8 @@ def _scores(column: str, values: list[Any]) -> np.ndarray:
     position=st.integers(min_value=0, max_value=len(INDEXER_IDS) - 1),
     bad=unreadable_values,
 )
-# The unreadable value was normalised as missing first: stake_to_fees filled it in as a best
-# value above the max, and base price as a free price, which moved every other score.
+# The unreadable value was normalised as missing first: base price filled it in as a free
+# price, which moved every other score.
 @example(values=[0.5, 2.0], position=2, bad="abc")
 @example(values=[100.0, 100.0], position=2, bad="abc")
 def test_an_unreadable_value_scores_0_and_leaves_other_scores_unchanged(
@@ -509,6 +509,33 @@ def test_an_unreadable_value_scores_0_and_leaves_other_scores_unchanged(
     scores = list(_scores(column, [*values[:position], bad, *values[position:]]))
     assert scores.pop(position) == 0
     np.testing.assert_array_equal(scores, _scores(column, values))
+
+
+def _stake_scores(stake: list[Any]) -> np.ndarray:
+    """The stake-to-fees scores of indexers that each have 10 of query fees and ask nothing for
+    the agreement. Stake is given in GRT and held in wei, as the score job pushes it."""
+    names = INDEXER_IDS[: len(stake)]
+    table = pd.DataFrame({"indexer": names, "total_query_fees": [10.0] * len(stake)})
+    in_wei = [value * 1e18 if isinstance(value, float) else value for value in stake]
+    table["counted_stake"] = pd.Series(in_wei, dtype=object)
+    return _normalize_metrics(table)["norm_stake_to_fees"].to_numpy(float)
+
+
+@given(
+    values=st.lists(raw_values, min_size=1, max_size=len(INDEXER_IDS) - 1),
+    position=st.integers(min_value=0, max_value=len(INDEXER_IDS) - 1),
+    bad=unreadable_values,
+)
+@example(values=[500.0, 2_000.0], position=2, bad="abc")
+@example(values=[None], position=0, bad="abc")
+def test_an_unreadable_stake_scores_0_and_leaves_other_scores_unchanged(values, position, bad):
+    """Stake that can't be read counts as no stake reading: it scores 0 beside indexers that
+    have one, and is left out with everyone else when none has."""
+    position = min(position, len(values))
+    scores = list(_stake_scores([*values[:position], bad, *values[position:]]))
+    own, others = scores.pop(position), _stake_scores(values)
+    np.testing.assert_array_equal(scores, others)
+    assert np.isnan(own) if np.isnan(others).all() else own == 0
 
 
 @pytest.mark.parametrize("column", [SEL_LATENCY_CI, "% up_x", "average_status"])
@@ -560,10 +587,11 @@ class SelectionCase(NamedTuple):
 
 
 SELECTION_METRICS = {
-    **{column: RAW_METRICS[column] for column in [SEL_LATENCY_CI, "% up_x", "average_status"]},
-    "stake_to_fees": RAW_METRICS["stake_to_fees"],
+    column: RAW_METRICS[column] for column in [SEL_LATENCY_CI, "% up_x", "average_status"]
 }
 FEE_INPUTS = st.one_of(st.floats(min_value=0, max_value=1e6), any_floats, st.none())
+# Stake is pushed in wei, 10^18 to 1 GRT, so a plausible stake is far larger than a fee.
+STAKE_INPUTS = st.one_of(st.floats(min_value=0, max_value=1e27), any_floats, st.none())
 
 
 def _some_of(draw: st.DrawFn, ids: list[str], max_size: int) -> list[str]:
@@ -583,12 +611,13 @@ def selection_cases(
     ids = [row["indexer"] for row in rows]
     metrics = draw(metric_columns(len(rows), SELECTION_METRICS))
     fee_values = metric_values(FEE_INPUTS) if text_in_fees else FEE_INPUTS
+    stake_values = metric_values(STAKE_INPUTS) if text_in_fees else STAKE_INPUTS
     for position, row in enumerate(rows):
         org = draw(st.sampled_from(["org-a", "org-b", "org-c"]))
         row.update({column: values[position] for column, values in metrics.items()})
         row.update(org=org, destination_loc=draw(st.sampled_from(["1,1", "2,2", "3,3"])))
         row["total_query_fees"] = draw(fee_values)
-        row["last_known_slashable_stake"] = draw(fee_values)
+        row["counted_stake"] = draw(stake_values)
 
     cap = _caps(draw, [t.price for t in truths.values() if t.price is not None])
     entity_cap = _caps(
@@ -648,9 +677,9 @@ def _example_row(indexer: str, org: str, **overrides: Any) -> dict[str, Any]:
         SEL_LATENCY_CI: 1.0,
         "% up_x": 99.0,
         "average_status": 0.99,
-        "stake_to_fees": 10.0,
+        "stake_to_fees": 10e18,
         "total_query_fees": 1.0,
-        "last_known_slashable_stake": 10.0,
+        "counted_stake": 10e18,
     }
     return {**row, **overrides}
 
@@ -661,7 +690,7 @@ def _example_case(
     """A SelectionCase for hand-written examples. Rows named in unpriced have no usable price."""
     truths = {
         row["indexer"]: PriceTruth(
-            True,
+            bool(row["dips_info_available"]),
             True,
             None if row["indexer"] in unpriced else EXAMPLE_PRICE,
             EntityTruth(None, False),
@@ -680,7 +709,7 @@ def _assert_selection_scores(selector: Optional[IndexerSelector]) -> None:
 
 
 @given(case=selection_cases())
-@example(case=_example_case([_example_row(FIRST, "org-a", stake_to_fees=None)], num_candidates=1))
+@example(case=_example_case([_example_row(FIRST, "org-a", counted_stake=None)], num_candidates=1))
 # Text in a carried-over norm_ score failed the score breakdown log, so selection gave a 500.
 @example(
     case=_example_case(
@@ -763,13 +792,43 @@ def test_selection_never_returns_a_member_whose_own_prices_fail(case):
         existing_indexers=[FIRST, SECOND],
     )
 )
+# Nobody has DIPs info, so no candidate passes the price checks and no selector runs.
+@example(
+    case=_example_case(
+        [
+            _example_row(FIRST, "org-a", dips_info_available=False),
+            _example_row(SECOND, "org-b", dips_info_available=False),
+        ],
+        num_candidates=1,
+        existing_indexers=[FIRST, SECOND],
+    )
+)
 def test_selection_never_returns_more_than_asked_when_the_group_is_too_big(case):
     selected, selector = _select(case)
+    if selector is None:
+        # No candidate passed the price checks, so nobody was scored and the members that may
+        # stay are the answer, whole: nothing ranks them, so trimming would be at random.
+        assert selected == _members_that_may_stay(case)
+        return
     # A group with no member to rank it by is kept whole rather than trimmed at random, as a
     # member with no score row is never dropped (dipper would cancel its agreement).
-    if selector is not None and _no_member_ranked(selector):
+    if _no_member_ranked(selector):
         return
     assert len(selected) <= case.request.num_candidates
+
+
+def _members_that_may_stay(case: SelectionCase) -> list[str]:
+    """The request's members in its order, without those that must leave: the blocklisted, and
+    those whose own DIPs info fails a price rule."""
+    request = case.request
+    ceilings = (request.max_grt_per_30_days, request.max_grt_per_billion_entities_per_30_days)
+
+    def stays(member: str) -> bool:
+        truth = case.truths[member]
+        blocked = member in (request.blocklist or [])
+        return not blocked and (not truth.available or truth.passes(*ceilings))
+
+    return [member for member in request.existing_indexers or [] if stays(member)]
 
 
 def _no_member_ranked(selector: IndexerSelector) -> bool:
@@ -779,16 +838,8 @@ def _no_member_ranked(selector: IndexerSelector) -> bool:
     )
 
 
-# Properties that do not hold yet: each needs a decision, so each is a strict xfail with a
-# hand-written example that fails today. Remove the xfail once the behaviour is settled. Each
-# names the error it expects, so a new crash still fails the run.
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason="With optimistic DIPs fees the selector recomputes stake_to_fees from stake and "
-    "query fees, and text in either raises. A missing stake already scores as the best "
-    "ratio, so how to score an unreadable one needs a decision.",
-)
+# Text in stake or query fees raised once a request sent optimistic DIPs fees. Stake that can't
+# be read now counts as no stake reading, and query fees that can't be read as 0.
 @given(case=selection_cases(text_in_fees=True))
 @example(
     case=_example_case(

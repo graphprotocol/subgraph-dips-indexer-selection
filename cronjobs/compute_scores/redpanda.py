@@ -37,21 +37,20 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 import base58
 import numpy as np
 import pandas as pd
+from counted_stake import read_counted_stake
 from gateway_queries_pb2 import ClientQueryProtobuf  # type: ignore[attr-defined]
 from iisa_client import IISAPushError, get_push_token, get_scores, post_scores
 from stake_reads import (
+    CONTRACT_MINIMUM_RATIO,
+    COUNTED_STAKE,
+    LAST_KNOWN_SLASHABLE_STAKE,
     STAKE_COLUMNS,
     STAKE_READ_AT,
     reusable_stake,
     stake_to_fees,
     utc_now,
 )
-from subgraph import (
-    SubgraphResponseError,
-    paginate_subgraph_query,
-    redact_url,
-    retry_subgraph_read,
-)
+from subgraph import redact_url
 
 logger = logging.getLogger(__name__)
 
@@ -344,7 +343,8 @@ def _count_partition_worker(args: tuple) -> tuple:
                 if len(dep_bytes) == 32 and len(idx_bytes) == 20:
                     counts[(dep_bytes, idx_bytes)] += 1
                     # 1 fee that is not finite swamps the total and negative ones can net it to
-                    # 0 or below; a NaN or 0 total reads in iisa as the best stake-to-fees.
+                    # 0 or below. iisa counts a NaN or negative total as no query fees, and too
+                    # low a total raises the indexer's stake-to-fees ratio.
                     fee = attempt.fee_grt
                     if isfinite(fee) and fee >= 0.0:
                         fees[idx_bytes] += fee
@@ -646,25 +646,15 @@ class RedpandaProvider:
         return df
 
     def fetch_stake_to_fees(self) -> pd.DataFrame:
-        """
-        Compute stake-to-fees ratio by combining subgraph stake data with
-        fee totals accumulated during the Redpanda replay.
-
-        stake_to_fees = (staked_tokens - locked_tokens) / total_fees_earned
-
-        Stake comes from The Graph Network subgraph (current on-chain state).
-        Fees come from self._fees_per_indexer, populated during _count_pass
-        by summing fee_grt across all indexer attempts in the 28-day window.
-
-        Returns a DataFrame indexed by 'indexer' with the STAKE_COLUMNS and the time the stake was
-        read, matching the schema expected by compute_all_scores. When the subgraph cannot be read
-        it holds what an earlier run read, from the scores iisa holds, where that reading may
-        still be reused. An indexer without one is then left out of the scores; if no indexer
-        has one, the answer is empty and stake and fees go out as missing for all.
+        """Each indexer's stake, its query fees from the replay, their ratio and when the stake was
+        read, indexed by indexer. Stake is the counted stake the network subgraph gives now, in
+        wei (see counted_stake). When the subgraph can't be read, the answer holds what an earlier
+        run read, from the scores iisa holds, where that is recent enough. An indexer without one
+        is then left out of the scores; if none has one, it is empty and stake goes out missing.
         """
         logger.info("Fetching stake data from %s", redact_url(self.graph_network_url))
         try:
-            indexers = self._paginate_graphql_indexers()
+            read = read_counted_stake(self.graph_network_url)
         except Exception:
             logger.exception(
                 "Failed to fetch stake data from the network subgraph at %s; scoring carries on "
@@ -674,18 +664,15 @@ class RedpandaProvider:
             return self._stake_from_an_earlier_read()
         read_at = utc_now()
 
-        df = pd.DataFrame(indexers)
-        df = df.rename(columns={"id": "indexer"})
-        df["last_known_slashable_stake"] = df["stakedTokens"].astype(float) - df[
-            "lockedTokens"
-        ].astype(float)
+        # Wei amounts are too large for pandas' whole numbers, so they go in as floats.
+        stake_in_wei = [float(wei) for wei in read.stakes.values()]
+        df = pd.DataFrame({"indexer": list(read.stakes), COUNTED_STAKE: stake_in_wei})
+        df[CONTRACT_MINIMUM_RATIO] = float(read.stake_to_fees_ratio)
 
         # Map fee totals from the Redpanda replay onto subgraph indexers.
         df["total_query_fees"] = df["indexer"].map(self._fees_per_indexer).fillna(0.0)
 
-        df["stake_to_fees"] = stake_to_fees(
-            df["last_known_slashable_stake"], df["total_query_fees"]
-        )
+        df["stake_to_fees"] = stake_to_fees(df[COUNTED_STAKE], df["total_query_fees"])
 
         df[STAKE_READ_AT] = pd.Timestamp(read_at)
         df = df[["indexer", *STAKE_COLUMNS, STAKE_READ_AT]]
@@ -730,6 +717,9 @@ class RedpandaProvider:
         exhausted — the caller should let the job fail rather than silently
         running with stale data.
         """
+        # Counted stake goes out under its other name too, for a service not yet reading it.
+        if COUNTED_STAKE in scores_df.columns:
+            scores_df = scores_df.assign(**{LAST_KNOWN_SLASHABLE_STAKE: scores_df[COUNTED_STAKE]})
         payload_json = scores_df.to_json(orient="records", date_format="iso", date_unit="s")
         assert payload_json is not None
         payload: list[dict] = json.loads(payload_json)
@@ -1021,34 +1011,6 @@ class RedpandaProvider:
             len(merged_reservoirs),
             f"{total_filtered:,}",
         )
-
-    # -----------------------------------------------------------------------
-    # Internal: GraphQL pagination
-    # -----------------------------------------------------------------------
-
-    @retry_subgraph_read
-    def _paginate_graphql_indexers(self) -> List[dict]:
-        """Paginate through all indexers from the Graph Network subgraph.
-
-        Uses cursor-based pagination (id_gt) instead of skip-based to avoid
-        progressively slower queries as the offset grows.
-        """
-        query = """
-        query($first: Int!, $lastId: String!) {
-          indexers(first: $first, where: { id_gt: $lastId }, orderBy: id) {
-            id
-            stakedTokens
-            lockedTokens
-          }
-        }
-        """
-        indexers: List[dict] = paginate_subgraph_query(
-            self.graph_network_url, query, entity="indexers"
-        )
-        if not indexers:
-            # Retried: the gateway may have served the query from an indexer that is behind.
-            raise SubgraphResponseError("network subgraph returned no indexer records")
-        return indexers
 
 
 # ---------------------------------------------------------------------------
