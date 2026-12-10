@@ -1,12 +1,15 @@
 """Stake-to-fees is the 5th factor of an indexer's total, scored on its own formula.
 
 The stake-to-fees ratio is an indexer's stake over the fees it is paid in 28 days: its query
-fees, the DIPs fees dipper holds for it, and this agreement's fee, which is the payer's base
-price ceiling turned from 30 days into 28. The score is 0 at the contract minimum stake-to-fees
-ratio and 1 at the best ratio among the indexers the request can keep or pick, on a log scale
-between them. An indexer with no stake reading scores 0, unless no indexer that sets the scale
-has one: the factor is then left out and counts as 1, so selection carries on with the other 4.
-It is left out too when none of them has a ratio above the contract minimum.
+fees, the DIPs fees dipper holds for it, and, outside the deployment's group, its own fee for
+this agreement: its base price plus its per-entity price for the deployment's latest entity
+count, held to the agreement cap and turned from 30 days into 28. The score is 0 at the
+contract minimum stake-to-fees ratio and 1 at the best ratio among the indexers the request can
+keep or pick, on a log scale between them. The best ratio counts this agreement at the dearest
+fee among them, so a tiny price can't push the others down. An indexer with no stake reading
+scores 0, unless no indexer that sets the scale has one: the factor is then left out and counts
+as 1, so selection carries on with the other 4. It is left out too when none of them has a
+ratio above the contract minimum.
 """
 
 import logging
@@ -28,15 +31,16 @@ from iisa.indexer_selection import (
     DeploymentId,
     IndexerId,
     IndexerSelector,
-    _ceiling_stand_in,
     _normalize_metrics,
     _score_factors,
 )
 from iisa.selection_record import LOG_PREFIX
 
-# A payer's ceiling of 300 GRT per 30 days makes this agreement's fee 280 GRT over 28 days.
-CEILING = 300.0
+# Every indexer asks 300 GRT per 30 days unless a test says otherwise, so its fee for this
+# agreement is 280 GRT over 28 days. The payer's ceiling is 300 too.
+PRICE = 300.0
 FEE = 280.0
+CEILING = 300.0
 NAMES = "ABCDEFGH"
 STAKE_TO_FEES = "norm_stake_to_fees"
 # SubgraphService's stake-to-fees ratio, which the score job sends with every row it read stake for.
@@ -51,13 +55,14 @@ def _in_wei(grt: Any) -> Any:
 
 
 def _table(stake: list[Any], query_fees: list[Any], **columns: Any) -> pd.DataFrame:
-    """1 row per indexer, named A, B, C and so on, with its 28-day query fees and its stake,
-    which is given in GRT and held in wei, as the score job pushes it."""
+    """1 row per indexer, named A, B, C and so on, with its 28-day query fees, its base price,
+    300 unless given, and its stake, which is given in GRT and held in wei, as the job pushes it."""
     table = pd.DataFrame(
         {
             "indexer": list(NAMES[: len(stake)]),
             "total_query_fees": query_fees,
             MINIMUM: 10.0,
+            "base_price_per_epoch": PRICE,
             **columns,
         }
     )
@@ -66,8 +71,7 @@ def _table(stake: list[Any], query_fees: list[Any], **columns: Any) -> pd.DataFr
 
 
 def _scores(table: pd.DataFrame, **terms: Any) -> list[float]:
-    """Each row's stake-to-fees score under the payer's ceiling of 300, unless told otherwise."""
-    terms.setdefault("price_ceiling", CEILING)
+    """Each row's stake-to-fees score."""
     return _normalize_metrics(table, **terms)[STAKE_TO_FEES].tolist()
 
 
@@ -203,10 +207,10 @@ class TestTheFormula:
     def test_a_ratio_without_limit_counts_as_above_the_minimum(self, caplog):
         """A has no fees at all, so its ratio has no limit: it scores 1 and the factor stays
         in, while B's ratio of 5 scores 0."""
-        table = _table([100.0, 5_000.0], [0.0, 1_000.0])
+        table = _table([100.0, 5_000.0], [0.0, 1_000.0], base_price_per_epoch=0.0)
 
         with caplog.at_level(logging.WARNING):
-            scores = _scores(table, price_ceiling=0.0)
+            scores = _scores(table)
 
         assert scores == [1.0, 0.0]
         assert _stake_messages(caplog) == []
@@ -244,7 +248,7 @@ class TestStakeIsPushedInWei:
         )
         ratio = 280_814.3428 / 1991.0860069795
 
-        a, b = _scores(table, price_ceiling=0.0)
+        a, b = _scores(table)
 
         assert ratio == pytest.approx(141.04, abs=0.01)
         assert b == 1.0
@@ -259,25 +263,27 @@ class TestStakeIsPushedInWei:
             }
         )
 
-        assert _scores(table, price_ceiling=0.0) == [0.0, 1.0]
+        assert _scores(table) == [0.0, 1.0]
 
 
 class TestFeesCounted:
-    def test_a_candidates_own_price_moves_no_score(self):
-        """This agreement's fee comes from the payer's ceiling, the same for every candidate, so
-        a candidate asking 290 instead of 100 scores the same, and so does everyone else."""
+    def test_a_lower_price_raises_a_challengers_score(self):
+        """A's fee for this agreement is its own price over 28 days: 280 when it asks 300, for
+        fees of 1,000 and a ratio of 100, and nothing when it asks nothing, for fees of 720."""
 
         def scores(price_of_a: float) -> list[float]:
             table = _table(
                 [100_000.0, 400_000.0, 1_000_000.0],
                 [720.0, 720.0, 720.0],
-                base_price_per_epoch=[price_of_a, 200.0, 250.0],
+                base_price_per_epoch=[price_of_a, PRICE, PRICE],
             )
             return _scores(table)
 
-        assert (
-            scores(290.0) == scores(100.0) == pytest.approx([0.5, math.log(40) / math.log(100), 1])
-        )
+        dear, cheap = scores(PRICE), scores(0.0)
+
+        assert dear == pytest.approx([0.5, math.log(40) / math.log(100), 1])
+        assert cheap[0] == pytest.approx(math.log(100_000 / 720 / 10) / math.log(100))
+        assert cheap[1:] == dear[1:]
 
     def test_no_fees_and_1_wei_of_fees_score_the_same(self):
         """Both are paid this agreement's fee, so 1 wei more can't move the score. With no
@@ -296,27 +302,74 @@ class TestFeesCounted:
         assert _scores(table, dips_fees={"A": 9_000.0}) == pytest.approx([0.0, 0.5, 1.0])
 
     def test_an_indexer_with_no_fees_at_all_scores_1(self):
-        """Only possible when this agreement's fee is 0. A's ratio is infinite, so the best
-        ratio for the others is C's 1,000, the highest that is finite."""
-        table = _table([100.0, 100_000.0, 1_000_000.0], [0.0, 1_000.0, 1_000.0])
+        """Only possible when it asks nothing for this agreement. A's ratio is infinite, so the
+        best ratio for the others is C's 1,000, the highest that is finite."""
+        table = _table(
+            [100.0, 100_000.0, 1_000_000.0], [0.0, 1_000.0, 1_000.0], base_price_per_epoch=0.0
+        )
 
-        assert _scores(table, price_ceiling=0.0) == pytest.approx([1.0, 0.5, 1.0])
+        assert _scores(table) == pytest.approx([1.0, 0.5, 1.0])
 
     def test_no_stake_scores_0_even_with_no_fees(self):
-        table = _table([0.0, 100_000.0, 1_000_000.0], [0.0, 1_000.0, 1_000.0])
+        table = _table(
+            [0.0, 100_000.0, 1_000_000.0], [0.0, 1_000.0, 1_000.0], base_price_per_epoch=0.0
+        )
 
-        assert _scores(table, price_ceiling=0.0) == pytest.approx([0.0, 0.5, 1.0])
+        assert _scores(table) == pytest.approx([0.0, 0.5, 1.0])
+
+
+class TestTheEntityPart:
+    """With the deployment's latest entity count, a challenger's fee for this agreement adds its
+    per-entity price for those entities, and the agreement cap holds the whole fee."""
+
+    @staticmethod
+    def _table() -> pd.DataFrame:
+        """A asks 75 and 75 per billion entities; B asks 300 and nothing per entity."""
+        return _table(
+            [100_000.0, 1_000_000.0],
+            [720.0, 720.0],
+            base_price_per_epoch=[75.0, PRICE],
+            price_per_entity=[75.0, 0.0],
+        )
+
+    def test_the_count_prices_the_per_entity_part(self):
+        """At 3 billion entities A asks 75 + 225 = 300, a fee of 280: fees of 1,000."""
+        assert _scores(self._table(), entity_count=3_000_000_000) == pytest.approx([0.5, 1.0])
+
+    def test_without_a_count_only_the_base_price_counts(self):
+        """A's 75 is a fee of 70, for fees of 790. B's ratio of 1,000 is the best."""
+        a, b = _scores(self._table())
+
+        assert b == 1.0
+        assert a == pytest.approx(math.log(100_000 / 790 / 10) / math.log(100))
+
+    def test_the_agreement_cap_holds_the_fee(self):
+        """At 30 billion entities A would ask 75 + 2,250, but the cap holds it to 300."""
+        scores = _scores(self._table(), entity_count=30_000_000_000, agreement_cap=300.0)
+
+        assert scores == pytest.approx([0.5, 1.0])
+
+    @pytest.mark.parametrize("price", [math.nan, -1.0, "lots"], ids=["nan", "below-0", "text"])
+    def test_a_price_that_cant_be_read_counts_as_0(self, price):
+        """Selection drops such an indexer before it scores, so this is only a fallback."""
+        table = self._table()
+        table["base_price_per_epoch"] = pd.Series([price, PRICE], dtype=object)
+        table["price_per_entity"] = pd.Series([price, 0.0], dtype=object)
+
+        a, _ = _scores(table, entity_count=3_000_000_000)
+
+        assert a == pytest.approx(math.log(100_000 / 720 / 10) / math.log(100))
 
 
 class TestGroupMembers:
-    """Dipper's figure for a member already includes this agreement, so a member's fees are its
-    query fees plus the larger of that figure and this agreement's fee."""
+    """Dipper's figure for a member already holds this agreement at the price it is paid, so a
+    member's fees are its query fees and that figure, with nothing added."""
 
     TABLE = staticmethod(lambda: _table([100_000.0, 100_000.0, 1_000_000.0], [720.0, 720.0, 720.0]))
 
     def test_a_member_is_not_charged_this_agreement_twice(self):
         """Both hold 1,280 of DIPs fees. A, a member, has fees of 720 + 1,280 = 2,000. B, a
-        candidate, would take this agreement on top: 720 + 1,280 + 280 = 2,280."""
+        challenger, would take this agreement on top at its own 280: 2,280."""
         fees = {"A": 1_280.0, "B": 1_280.0}
 
         member, candidate, _ = _scores(self.TABLE(), dips_fees=fees, members=["A"])
@@ -324,14 +377,19 @@ class TestGroupMembers:
         assert member == pytest.approx(math.log(100_000 / 2_000 / 10) / math.log(100))
         assert candidate == pytest.approx(math.log(100_000 / 2_280 / 10) / math.log(100))
 
-    @pytest.mark.parametrize("held", [None, 0.0, 100.0], ids=["not-sent", "zero", "smaller"])
-    def test_a_member_is_charged_this_agreement_when_dippers_figure_is_smaller(self, held):
-        """A's fees are 720 + 280 = 1,000 whatever smaller figure dipper sent for it."""
+    @pytest.mark.parametrize("held", [None, 0.0, 100.0], ids=["not-sent", "zero", "small"])
+    def test_a_members_figure_counts_as_dipper_sent_it(self, held):
+        """However small, dipper's figure is what A is paid, so its fees are 720 plus that, and
+        neither its own price nor the entity count adds anything. The cap holds A's own fee to
+        the others' 280, so it doesn't change the dearest fee the best ratio counts."""
         fees = {} if held is None else {"A": held}
 
-        member, _, _ = _scores(self.TABLE(), dips_fees=fees, members=["A"])
+        table = self.TABLE().assign(price_per_entity=[300.0, 0.0, 0.0])
+        terms = {"entity_count": 10**12, "agreement_cap": PRICE}
 
-        assert member == pytest.approx(0.5)
+        member, _, _ = _scores(table, dips_fees=fees, members=["A"], **terms)
+
+        assert member == pytest.approx(math.log(100_000 / (720 + (held or 0)) / 10) / math.log(100))
 
     def test_the_selector_counts_the_group_it_was_given_as_members(self):
         processor = IndexerSelector(
@@ -362,6 +420,58 @@ class TestWhoSetsTheBestRatio:
 
         scores = processor.data.set_index("indexer")[STAKE_TO_FEES]
         assert scores.tolist() == pytest.approx([1.0, 1.0, 0.5])
+
+
+class TestTheBestRatioCountsTheDearestFee:
+    """The best ratio counts this agreement at the dearest fee among the indexers that set the
+    scale. Each is still scored at its own price, so one asking less scores higher, up to 1, but
+    it cannot push the others' scores down."""
+
+    @staticmethod
+    def _table(price_of_d: float, stake_of_d: float = 100_000.0) -> pd.DataFrame:
+        """A, B and C ask 300, a fee of 280, beside 720 of query fees: ratios of 100, 400 and
+        1,000. D has no query fees."""
+        return _table(
+            [100_000.0, 400_000.0, 1_000_000.0, stake_of_d],
+            [720.0, 720.0, 720.0, 0.0],
+            base_price_per_epoch=[PRICE, PRICE, PRICE, price_of_d],
+        )
+
+    @pytest.mark.parametrize("price", [1.0, 1e-6, 0.0], ids=["1-grt", "a-millionth", "nothing"])
+    def test_a_tiny_price_scores_1_and_moves_no_one_else(self, price):
+        """At its own price D's ratio is over 100,000, or has no limit. At the dearest fee, 280,
+        it is 357, below C's 1,000, which stays the best."""
+        *others, d = _scores(self._table(price))
+
+        assert others == pytest.approx([0.5, math.log(40) / math.log(100), 1.0])
+        assert d == 1.0
+
+    def test_a_cheap_indexer_with_more_stake_sets_it_at_the_dearest_fee(self):
+        """D's 2,800,000 over 280 is 10,000, so C's 1,000 scores 2/3 and A's 100 scores 1/3."""
+        scores = _scores(self._table(1.0, stake_of_d=2_800_000.0))
+
+        assert scores == pytest.approx([1 / 3, math.log(40) / math.log(1_000), 2 / 3, 1.0])
+
+    def test_a_cheap_member_moves_no_one_else(self):
+        """Dipper's figure holds D's 0.93 for this agreement. Counted at 280 instead, D's ratio
+        is 357, below C's 1,000."""
+        scores = _scores(self._table(1.0), dips_fees={"D": 28 / 30}, members=["D"])
+
+        assert scores == pytest.approx([0.5, math.log(40) / math.log(100), 1.0, 1.0])
+
+    def test_a_member_that_raised_its_price_moves_no_one_else(self):
+        """D is paid 0.93 for this agreement but now asks 300. Only what dipper's figure holds
+        is taken out for the dearest fee, so D still counts 280 there, for a ratio of 357."""
+        scores = _scores(self._table(PRICE), dips_fees={"D": 28 / 30}, members=["D"])
+
+        assert scores == pytest.approx([0.5, math.log(40) / math.log(100), 1.0, 1.0])
+
+    def test_own_prices_set_it_when_no_ratio_at_the_dearest_fee_beats_the_minimum(self):
+        """At 280 every ratio is at or below 10, but A's own is 2,143, so A scores 1 and the
+        factor stays in."""
+        table = _table([2_000.0, 5_000.0], [0.0, 720.0], base_price_per_epoch=[1.0, PRICE])
+
+        assert _scores(table) == pytest.approx([1.0, 0.0])
 
 
 class TestMissingStake:
@@ -503,98 +613,25 @@ def _whole(scored: pd.DataFrame) -> pd.DataFrame:
 
 
 class TestNoCeiling:
-    """Without the payer's ceiling, this agreement's fee is worked out from the middle base
-    price among the indexers that set the scale, the lower of the 2 middle ones when their
-    count is even."""
+    """The payer's ceiling scores prices but plays no part in stake-to-fees, where each
+    challenger's own price counts whether or not the request sets one."""
 
     @staticmethod
-    def _priced(price_of_b: float = 300.0) -> pd.DataFrame:
+    def _priced() -> pd.DataFrame:
         return _table(
             [100_000.0, 400_000.0, 1_000_000.0],
             [720.0, 720.0, 720.0],
-            base_price_per_epoch=[150.0, price_of_b, 240.0],
+            base_price_per_epoch=[150.0, 300.0, 240.0],
         )
 
-    @pytest.mark.parametrize(
-        ("prices", "stand_in"),
-        [
-            ([240.0], 240.0),
-            ([240.0, 150.0], 150.0),
-            ([150.0, 1e9, 240.0], 240.0),
-            ([10.0, 40.0, 30.0, 20.0], 20.0),
-            ([], 0.0),
-        ],
-        ids=["1", "2", "3", "4", "none"],
-    )
-    def test_the_stand_in_is_the_middle_price_or_the_lower_of_the_2_middle_ones(
-        self, prices, stand_in
-    ):
-        assert _ceiling_stand_in(pd.Series(prices, dtype=float)) == stand_in
+    def test_the_ceiling_moves_no_stake_to_fees_score(self):
+        assert _scores(self._priced()) == _scores(self._priced(), price_ceiling=CEILING)
 
-    def test_the_debug_line_counts_only_the_prices_the_stand_in_used(self, caplog):
-        """B's price is unreadable and C's is below 0, so the stand-in comes from A's alone."""
-        table = self._priced(price_of_b=math.nan)
-        table.loc[2, "base_price_per_epoch"] = -1.0
-        caplog.set_level(logging.DEBUG, logger=indexer_selection.__name__)
-
-        _scores(table, price_ceiling=None)
-
-        assert any("from 1 base price(s)" in m for m in _stake_messages(caplog, logging.DEBUG))
-
-    def test_the_middle_base_price_stands_in_for_the_ceiling(self):
-        scores = _scores(self._priced(), price_ceiling=None)
-
-        assert scores == _scores(self._priced(), price_ceiling=240.0)
-        assert scores != _scores(self._priced())
-
-    def test_1_extreme_quote_among_3_moves_nobodys_score(self):
-        """Whether B asks 300 or 1,000,000,000, the middle price is C's 240."""
-        extreme = _scores(self._priced(price_of_b=1e9), price_ceiling=None)
-
-        assert extreme == _scores(self._priced(), price_ceiling=None)
-
-    def test_with_2_prices_the_lower_stands_in(self):
-        """B can't be picked, so its price doesn't count. Of A's 150 and C's 240 the lower
-        stands in: a fee of 140 on top of each one's 720."""
-        sets_scale = pd.Series([True, False, True])
-
-        a, _, c = _scores(self._priced(), price_ceiling=None, scale_rows=sets_scale)
-
-        best = 1_000_000 / 860
-        assert c == 1.0
-        assert a == pytest.approx(math.log(100_000 / 860 / 10) / math.log(best / 10))
-
-    def test_with_1_price_it_stands_in(self):
-        """Only C sets the scale, so its 240 stands in: a fee of 224 on top of each one's 720."""
-        sets_scale = pd.Series([False, False, True])
-
-        a, _, c = _scores(self._priced(), price_ceiling=None, scale_rows=sets_scale)
-
-        best = 1_000_000 / 944
-        assert c == 1.0
-        assert a == pytest.approx(math.log(100_000 / 944 / 10) / math.log(best / 10))
-
-    def test_no_prices_at_all_make_this_agreements_fee_0(self):
-        table = _table([100_000.0, 1_000_000.0], [1_000.0, 1_000.0])
-
-        assert _scores(table, price_ceiling=None) == pytest.approx([0.5, 1.0])
-
-    def test_a_selection_request_without_a_ceiling_is_warned_about(self, caplog):
+    def test_a_selection_request_without_a_ceiling_is_not_warned_about(self, caplog):
         history = self._priced().assign(org=list("xyz"), destination_loc=list("xyz"))
 
         with caplog.at_level(logging.WARNING):
             IndexerSelector(history=history, deployment_id=DeploymentId("QmNoCeiling"))
-
-        (warning,) = [m for m in _stake_messages(caplog) if "QmNoCeiling" in m]
-        assert "this agreement's fee" in warning
-
-    def test_a_selection_request_with_a_ceiling_is_not(self, caplog):
-        history = self._priced().assign(org=list("xyz"), destination_loc=list("xyz"))
-
-        with caplog.at_level(logging.WARNING):
-            IndexerSelector(
-                history=history, deployment_id=DeploymentId("QmCeiling"), price_ceiling=CEILING
-            )
 
         assert _stake_messages(caplog) == []
 
@@ -639,17 +676,18 @@ def _pushed(indexer: str, stake: Optional[float], fees: Optional[float], **chang
     return {**record, **changes}
 
 
-# Ratios of 100, 1,000 and 10 once this agreement's 280 joins each one's query fees.
+# Each one's base price of 150 is a fee of 140 for this agreement, which brings the query fees
+# to 1,000, 1,000 and 10,000: ratios of 100, 1,000 and 10.
 MEASURED = [
-    _pushed(A, 100_000.0, 720.0),
-    _pushed(B, 1_000_000.0, 720.0),
-    _pushed(C, 100_000.0, 9_720.0),
+    _pushed(A, 100_000.0, 860.0),
+    _pushed(B, 1_000_000.0, 860.0),
+    _pushed(C, 100_000.0, 9_860.0),
 ]
-# Ratios of 4, 8 and 6 under the ceiling of 300: none above the contract minimum of 10.
+# Ratios of 4, 8 and 6 on fees of 1,000: none above the contract minimum of 10.
 TOO_LITTLE_STAKE = [
-    _pushed(A, 4_000.0, 720.0),
-    _pushed(B, 8_000.0, 720.0),
-    _pushed(C, 6_000.0, 720.0),
+    _pushed(A, 4_000.0, 860.0),
+    _pushed(B, 8_000.0, 860.0),
+    _pushed(C, 6_000.0, 860.0),
 ]
 # What the score job sends when it could not read stake: no stake, fees or read time.
 WITHOUT_STAKE = [_pushed(indexer, None, None) for indexer in (A, B, C)]
@@ -727,13 +765,13 @@ class TestASelection:
             assert entry["weighted_score"] == pytest.approx(math.prod(entry["factors"].values()))
 
     def test_the_request_s_dips_fees_and_members_reach_the_formula(self, load):
-        """A and C both hold 1,280 of DIPs fees. A is a member, so its fees are 2,000; C's are
-        9,720 + 1,280 + 280."""
+        """A and C both hold 1,140 of DIPs fees. A is a member, so its fees are 860 + 1,140 =
+        2,000; C's are 9,860 + 1,140 + its own 140."""
         record = _select(
             load(MEASURED),
             max_grt_per_30_days=CEILING,
             existing_indexers=[A],
-            optimistic_dips_fees={A: 1_280.0, C: 1_280.0},
+            optimistic_dips_fees={A: 1_140.0, C: 1_140.0},
         )
 
         assert _recorded(record) == pytest.approx(
@@ -758,7 +796,7 @@ class TestASelection:
         assert "score job" in warning
 
     def test_with_no_ratio_above_the_minimum_selection_carries_on_and_says_so(self, load, caplog):
-        """Fees are 1,000 each with this agreement's 280, so the ratios are 4, 8 and 6."""
+        """Fees are 1,000 each with each one's own 140, so the ratios are 4, 8 and 6."""
         client = load(TOO_LITTLE_STAKE)
 
         with caplog.at_level(logging.WARNING):
@@ -772,28 +810,58 @@ class TestASelection:
         (warning,) = _left_out_warnings(caplog)
         assert "is 8, not above the contract minimum stake-to-fees ratio of 10" in warning
 
-    def test_a_request_without_a_ceiling_is_scored_and_warned_about(self, load, caplog):
-        """Every base price is 150, so 150 stands in for the ceiling: a fee of 140."""
+    def test_a_request_without_a_ceiling_counts_the_same_fees(self, load, caplog):
         client = load(MEASURED)
 
         with caplog.at_level(logging.WARNING):
             record = _select(client)
 
-        best = 1_000_000 / 860
-        assert _recorded(record)[A] == pytest.approx(
-            math.log(100_000 / 860 / 10) / math.log(best / 10)
+        assert _recorded(record) == pytest.approx({A: 0.5, B: 1.0, C: 0.0})
+        assert _stake_messages(caplog) == []
+
+    def test_the_entity_count_and_the_cap_reach_the_formula(self, load):
+        """Each one asks 150 and 200 per billion entities: 1,050 at 4.5 billion entities, which
+        the cap of 450 holds to a fee of 420. A's fees are 860 + 420 = 1,280."""
+        record = _select(
+            load(MEASURED),
+            max_grt_per_30_days=CEILING,
+            latest_entity_count=4_500_000_000,
+            max_agreement_grt_per_30_days=450.0,
         )
-        (warning,) = [m for m in _stake_messages(caplog) if "this agreement's fee" in m]
-        assert DEPLOYMENT in warning
+
+        best = 1_000_000 / 1_280
+        assert _recorded(record)[A] == pytest.approx(
+            math.log(100_000 / 1_280 / 10) / math.log(best / 10)
+        )
+        assert record["request"]["latest_entity_count"] == 4_500_000_000
+        assert record["request"]["max_agreement_grt_per_30_days"] == 450.0
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("latest_entity_count", -1),
+            ("latest_entity_count", 2**64 + 1),
+            ("latest_entity_count", 1.5),
+            ("max_agreement_grt_per_30_days", 0),
+            ("max_agreement_grt_per_30_days", -5.0),
+        ],
+        ids=["count-below-0", "count-above-u64", "count-not-whole", "cap-0", "cap-below-0"],
+    )
+    def test_a_count_or_cap_that_cant_be_right_is_refused(self, load, field, value):
+        body = {"deployment_id": DEPLOYMENT, "chain_id": CHAIN, "num_candidates": 2, field: value}
+
+        reply = load(MEASURED).post("/select-indexers", json=body)
+
+        assert reply.status_code == 422
+        assert reply.json()["detail"][0]["loc"] == ["body", field]
 
 
 class TestTheScoreEndpoints:
     def test_each_chain_entry_has_stake_to_fees_as_a_factor(self, load):
-        """No ceiling here, so the base price every indexer asks, 150, stands in for it."""
+        """Each indexer's own base price, 150, is a fee of 140, so A's fees are 1,000."""
         entries = _chain_entries(load(MEASURED))
 
-        best = 1_000_000 / 860
-        expected = math.log(100_000 / 860 / 10) / math.log(best / 10)
+        expected = 0.5
         assert tuple(entries[A]["factors"]) == SCORE_FACTORS
         assert entries[A]["factors"]["stake_to_fees"] == pytest.approx(expected)
         assert entries[A]["components"]["stake_to_fees"] == pytest.approx(expected)
@@ -832,11 +900,10 @@ class TestTheScoreEndpoints:
     def test_no_ceiling_there_is_expected_so_it_is_not_a_warning(self, load, caplog):
         client = load(MEASURED)
 
-        with caplog.at_level(logging.DEBUG):
+        with caplog.at_level(logging.WARNING):
             client.get("/scores/weighted")
 
-        assert [m for m in _stake_messages(caplog) if "this agreement's fee" in m] == []
-        assert any("this agreement's fee" in m for m in _stake_messages(caplog, logging.DEBUG))
+        assert _stake_messages(caplog) == []
 
     @pytest.mark.parametrize("pushed", [WITHOUT_STAKE, DEGRADED], ids=["no-stake", "degraded"])
     @pytest.mark.parametrize("route", ["weighted", "get-score"])
@@ -862,8 +929,8 @@ class TestTheScoreEndpoints:
         assert "score job" in warning
 
     def test_with_no_ratio_above_the_minimum_the_factor_is_left_out(self, load):
-        """Every base price is 150, so this agreement's fee is 140 and the best ratio, B's, is
-        8,000 over 860: about 9.3."""
+        """Every base price is 150, so each one's fee for this agreement is 140 and the best
+        ratio, B's, is 8,000 over 1,000."""
         entry = _chain_entries(load(TOO_LITTLE_STAKE))[B]
 
         assert entry["factors"]["stake_to_fees"] == 1.0
@@ -873,8 +940,8 @@ class TestTheScoreEndpoints:
 
 def test_wei_stakes_pushed_to_the_service_are_scored_in_grt(load):
     """Through POST /scores, as the score job sends them: A's stake and query fees are a real
-    mainnet row, and B's are the largest of each seen there. Every base price is 150, so this
-    agreement's fee on the score endpoints is 140."""
+    mainnet row, and B's are the largest of each seen there. Every base price is 150, so each
+    one's fee for this agreement is 140."""
     client = load(MEASURED)
     pushed = [
         {

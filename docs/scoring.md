@@ -100,13 +100,15 @@ This is the contract's count of what stands behind an indexer's fees, not a meas
 
 The score job pushes stake in wei, of which 10^18 make 1 GRT, and the service reads it in GRT, as every fee in the ratio is in GRT. It goes out as `counted_stake`, and for now also as `last_known_slashable_stake`, the name the job used before, since the job and the service are updated at different times. The service reads that name only from scores without `counted_stake`, such as those an earlier job pushed. An earlier job's figure is the indexer's own stake less locked tokens, with no delegation, so the ratio leaves delegation out until the job is updated. The 28-day query fees are what the indexer earned for queries over the score job's window. They come from our own gateways' query log, so fees paid by a gateway that does not write to it are not counted. DIPs fees held are what the indexer already earns from its other agreements, in GRT per 28 days, which dipper sends with the request as `optimistic_dips_fees`; an indexer the request does not name holds 0.
 
-This agreement's fee is what the agreement being placed would pay over 28 days at the most the payer will pay, the request's base price ceiling:
+This agreement's fee is what the agreement being placed would pay a candidate over 28 days at its own prices, which are the prices dipper offers it:
 
 $$
-\text{this agreement's fee} = \text{max\_grt\_per\_30\_days} \times \frac{28}{30}
+\text{this agreement's fee} = \min\left(\text{base price} + \text{entity price} \times \frac{\text{latest\_entity\_count}}{10^9},\ \text{max\_agreement\_grt\_per\_30\_days}\right) \times \frac{28}{30}
 $$
 
-It is the same for every candidate, so when the request sets a ceiling a candidate's own asking price never enters the factor, and asking for less cannot raise an indexer's score here. An indexer already in this deployment's group may hold this agreement among its DIPs fees, so a member's fees are its query fees plus the larger of its DIPs fees held and this agreement's fee, which keeps the agreement from being counted twice. For everyone else this agreement's fee is added on top.
+The base price is the candidate's own price per 30 days on the request's chain, and the entity price its own price per billion entities per 30 days. `latest_entity_count` is the entity count in the newest claim any indexer was paid on for this deployment, which dipper sends with the request. Without it, as on a deployment nobody has been paid on yet, only the base price counts, so a candidate asking little base price and much per entity looks cheaper there until the first payment. `max_agreement_grt_per_30_days` is the cap dipper writes into every agreement, which the contract holds each payment to; without it nothing holds the fee. A candidate that asks less counts less here, since it would really be paid less and needs less stake behind those fees.
+
+Dipper's figure for an indexer already in this deployment's group holds this agreement at the price it is really paid, so a member's fees are its query fees plus its DIPs fees held, with nothing added. For everyone else this agreement's fee is added on top.
 
 The ratio is scored on a log scale that runs from the contract minimum stake-to-fees ratio, $m$, up to the best ratio among the indexers the request can keep or pick:
 
@@ -124,9 +126,11 @@ held between 0 and 1. The contract minimum stake-to-fees ratio is SubgraphServic
 | 1,000 | 0.667 |
 | 10,000 | 1.000 |
 
-An indexer the request cannot keep or pick, such as a blocked one, does not set the best ratio, and scores 1 if its own is higher. An indexer whose fees come to 0 has a ratio without limit and scores 1, and the best ratio for the others is then the highest ratio that has a limit. When even the best ratio among the indexers that set the scale is at or below the contract minimum stake-to-fees ratio, the factor is left out, as set out under [When a part is missing](#when-a-part-is-missing). A ratio without limit counts as above the minimum, so the factor then stays in.
+The best ratio counts this agreement at the dearest fee among the indexers that set the scale, not at each one's own. Each indexer is still scored at its own price, so one asking less scores higher, up to 1. But asking a tiny price, or nothing, cannot raise the best ratio and push everyone else's score down. Dipper's figure for a member already holds this agreement at the price it is paid, which can differ from what the member asks today. So up to its own fee is taken out of that figure, and the dearest fee put in its place. When no ratio at the dearest fee is above the contract minimum, the best ratio at the indexers' own prices is used instead.
 
-A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request to take one from. The middle base price among the indexers that set the scale then stands in for the ceiling when this agreement's fee is worked out: the median, or the lower of the 2 middle prices when their count is even. A single extreme quote therefore moves nobody's score, though the price that stands in is then 1 candidate's own.
+An indexer the request cannot keep or pick, such as a blocked one, does not set the best ratio, and scores 1 if its own is higher. An indexer whose fees come to 0 has a ratio without limit and scores 1. Only ratios with a limit set the best ratio, and at the dearest fee its own has one, unless no indexer that sets the scale asks anything. When even the best ratio among the indexers that set the scale is at or below the contract minimum stake-to-fees ratio, the factor is left out, as set out under [When a part is missing](#when-a-part-is-missing). A ratio without limit counts as above the minimum, so the factor then stays in.
+
+A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request at all. Neither changes this agreement's fee, which comes from each candidate's own prices. With no request there is no entity count, cap or group either, so on those endpoints every indexer counts its own base price.
 
 The service takes the query fees to cover 28 days, the score job's default window. A job run over a different window, through its `NUM_DAYS` setting, would put query fees for that window beside the other 2 fees for 28 days.
 
@@ -134,7 +138,7 @@ The service takes the query fees to cover 28 days, the score job's default windo
 
 Missing data is never given a neutral value: an indexer with no uptime, no success rate, no latency or no stake reading scores 0 on it. A stake of exactly 0 is a reading, and scores 0 as any stake too small does.
 
-A factor is left out, which counts as 1, only when it cannot tell the candidates apart at all. Freshness is left out on a chain whose checks can't be trusted, as above. Stake-to-fees is left out in 2 cases: when no indexer that sets the scale has a stake reading, as after a score job run that could not read stake and had none recent enough to reuse, and when none of them has a stake-to-fees ratio above the contract minimum, as when the payer's ceiling is very large beside their stake. In both, a 0 for every candidate would make every total 0 and leave selection nothing to rank by. Selection then ranks on the other 4 factors, and the service says so: it logs a warning at most once every 10 minutes that gives the reason, with the best ratio in the second case, each selection's record sets `stake_to_fees_left_out`, and the score endpoints leave `stake_to_fees` out of each chain's components. In the first case `GET /health` also reports `stake_loaded` as false. A score job run that measured nothing sends a stake of 0 with no time it was read at, and the service counts that as no reading.
+A factor is left out, which counts as 1, only when it cannot tell the candidates apart at all. Freshness is left out on a chain whose checks can't be trusted, as above. Stake-to-fees is left out in 2 cases: when no indexer that sets the scale has a stake reading, as after a score job run that could not read stake and had none recent enough to reuse, and when none of them has a stake-to-fees ratio above the contract minimum, as when their fees are very large beside their stake. In both, a 0 for every candidate would make every total 0 and leave selection nothing to rank by. Selection then ranks on the other 4 factors, and the service says so: it logs a warning at most once every 10 minutes that gives the reason, with the best ratio in the second case, each selection's record sets `stake_to_fees_left_out`, and the score endpoints leave `stake_to_fees` out of each chain's components. In the first case `GET /health` also reports `stake_loaded` as false. A score job run that measured nothing sends a stake of 0 with no time it was read at, and the service counts that as no reading.
 
 ## Selection's cut-offs
 
@@ -189,7 +193,7 @@ Both have $S = 0.98^{6} = 0.886$ and $L = 0.872$, so $Q = 0.2 \times 0.886 + 0.8
 | Weight of the price per billion entities in value | `iisa.indexer_selection.VALUE_ENTITY_PRICE_WEIGHT` | 0.2 |
 | Contract minimum stake-to-fees ratio for scores that carry none | `iisa.indexer_selection.FALLBACK_CONTRACT_MINIMUM_RATIO` | 10 |
 | Days of query fees in the stake-to-fees ratio | `iisa.indexer_selection.QUERY_FEE_WINDOW_DAYS` | 28 |
-| Days a price ceiling is quoted for | `iisa.indexer_selection.PRICE_PERIOD_DAYS` | 30 |
+| Days a price is quoted for | `iisa.indexer_selection.PRICE_PERIOD_DAYS` | 30 |
 | Fraction of B under which a member can be replaced | `iisa.indexer_selection.MIN_INDEXER_SCORE` | 0.15 |
 | Fraction of B a replacement must beat a member by | `iisa.indexer_selection.REPLACEMENT_MARGIN` | 0.50 |
 | Fraction of B a synced candidate needs to keep its head start | `iisa.indexer_selection.MIN_SYNCED_THRESHOLD` | 0.60 |

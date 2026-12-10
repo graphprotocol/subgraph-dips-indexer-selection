@@ -242,6 +242,8 @@ class TestTheRecord:
             pending_agreements={OTHER_DEPLOYMENT: [B], "QmThird": [B, UNKNOWN]},
             declined_indexers={DEPLOYMENT: [E], OTHER_DEPLOYMENT: [A]},
             optimistic_dips_fees={D: 25.0},
+            latest_entity_count=7_000_000,
+            max_agreement_grt_per_30_days=20_000.0,
         )
 
         assert record["request"] == {
@@ -255,6 +257,8 @@ class TestTheRecord:
             "pending_indexers": sorted([B, UNKNOWN]),
             "declined_indexers": [E],
             "optimistic_dips_fees": {D: 25.0},
+            "latest_entity_count": 7_000_000,
+            "max_agreement_grt_per_30_days": 20_000.0,
         }
         assert record["outcome"] == "selected" and record["truncated"] is False
 
