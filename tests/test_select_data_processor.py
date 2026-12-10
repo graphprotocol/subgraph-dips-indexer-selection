@@ -1275,8 +1275,8 @@ class TestNormalizeMetrics:
                     12.121212,
                 ],
                 "% up_x": [0, 10, 50, 75.7575, 99.9],
-                # Over the fee of 280 that the middle base price of 300 gives, the last 3 are
-                # above the contract minimum stake-to-fees ratio of 10.
+                # Over each one's own fee for this agreement, its base price for 28 days, the
+                # last 3 are above the contract minimum stake-to-fees ratio of 10.
                 "counted_stake": [-5.15e18, 0, 11_250e18, 30_000e18, 1_200_000e18],
                 "average_status": [0, 1, 50, 75.7575, 99.9],
                 "base_price_per_epoch": [10, 200, 300, 400.457, 1000],
@@ -1443,7 +1443,9 @@ class TestNormalizeMetrics:
         sample_df.loc[0] = [-1, -1, -1, -1, -1, -1, -1, -1]
         sample_df.loc[1] = [-100, -50, -25, -10, -5, -1, -1, -1]
         sample_df.loc[2] = [0, 0, 0, 0, 0, 0, 0, 0]
-        sample_df.loc[3] = [1, 1, 1, 1, 1, 1, 1, 1]
+        # Row 3 asks nothing, so its stake over no fees has a ratio without limit, which keeps
+        # stake-to-fees in rather than left out as NaN.
+        sample_df.loc[3] = [1, 1, 1, 1, 0, 1, 1, 1]
         sample_df.loc[4] = [-1000, 0, -500, 500, -250, 250, 250, 250]
 
         # Compute result

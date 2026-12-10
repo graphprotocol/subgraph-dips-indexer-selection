@@ -106,6 +106,8 @@ class RecordedRequest(BaseModel):
     )
     declined_indexers: list[str] = Field(description="The indexers that declined this deployment.")
     optimistic_dips_fees: dict[str, float]
+    latest_entity_count: Optional[int] = None
+    max_agreement_grt_per_30_days: Optional[float] = None
 
 
 class RecordedCandidate(BaseModel):

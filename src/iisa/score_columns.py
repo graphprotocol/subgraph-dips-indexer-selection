@@ -46,6 +46,8 @@ SEL_DESTINATION_LOC = "destination_loc"
 NORM_LAT_LIN_REG_COEFFICIENT = "norm_lat_lin_reg_coefficient"
 # The price per 30 days on the request's chain, which the service adds before scoring.
 SEL_BASE_PRICE = "base_price_per_epoch"
+# The price per billion entities per 30 days, which the service adds beside it, 0 when unset.
+SEL_ENTITY_PRICE = "price_per_entity"
 # The stake-to-fees factor's score, which the selector always works out itself. A job's
 # degraded run pushes a column of this name holding 0.5 for every indexer; it is not read.
 NORM_STAKE_TO_FEES = "norm_stake_to_fees"

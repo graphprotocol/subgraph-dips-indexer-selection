@@ -352,6 +352,13 @@ class SelectionRequest(BaseModel):
             Field(max_length=_MAX_INDEXERS, fail_fast=True),
         ]
     ] = None
+    # The entities in the newest claim any indexer was paid on here, pricing each challenger's
+    # per-entity fee; absent until someone is paid, leaving base prices. The bound is 2^64, not
+    # dipper's u64 maximum of 2^64 - 1, as the schema gives it as a float, where only 2^64 is exact.
+    latest_entity_count: Optional[int] = Field(default=None, ge=0, le=2**64)
+    # GRT per 30 days: the cap dipper writes into every agreement, which each challenger's fee
+    # for this agreement is held to, as the contract holds each payment.
+    max_agreement_grt_per_30_days: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -453,8 +460,8 @@ class ChainScore(BaseModel):
     on a chain whose checks don't yet cover 7 days or have stopped counting; so is stake_to_fees
     when no indexer there has a stake reading or a ratio above the contract minimum. Scored
     against every indexer that supports the chain and has priced it, as selection does before a
-    request's budget, blocklist and expected fees: with no budget, this agreement's fee comes
-    from the chain's middle base price. queries is the indexer's queries on the chain from the
+    request's budget, blocklist and expected fees, so each indexer's fee for this agreement is
+    its own base price. queries is the indexer's queries on the chain from the
     score job's queries_by_chain, null when the job sent none, to weigh its chain totals by.
     """
 
@@ -2669,6 +2676,8 @@ def _build_selector(
         synced_indexers=cast(set[EthAddressStr], synced_indexers),
         stale_indexers=cast(list[EthAddressStr], stale_indexers),
         entity_price_ceiling=request.max_grt_per_billion_entities_per_30_days,
+        entity_count=request.latest_entity_count,
+        agreement_cap=request.max_agreement_grt_per_30_days,
     )
 
 
@@ -3358,6 +3367,8 @@ def _recorded_request(request: SelectionRequest) -> RecordedRequest:
         pending_indexers=sorted({indexer for indexers in pending for indexer in indexers}),
         declined_indexers=list((request.declined_indexers or {}).get(request.deployment_id, [])),
         optimistic_dips_fees=dict(request.optimistic_dips_fees or {}),
+        latest_entity_count=request.latest_entity_count,
+        max_agreement_grt_per_30_days=request.max_agreement_grt_per_30_days,
     )
 
 

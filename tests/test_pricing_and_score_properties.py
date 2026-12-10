@@ -512,13 +512,13 @@ def test_an_unreadable_value_scores_0_and_leaves_other_scores_unchanged(
 
 
 def _stake_scores(stake: list[Any]) -> np.ndarray:
-    """The stake-to-fees scores of indexers that each have 10 of query fees, under a ceiling
-    of 30. Stake is given in GRT and held in wei, as the score job pushes it."""
+    """The stake-to-fees scores of indexers that each have 10 of query fees and ask nothing for
+    the agreement. Stake is given in GRT and held in wei, as the score job pushes it."""
     names = INDEXER_IDS[: len(stake)]
     table = pd.DataFrame({"indexer": names, "total_query_fees": [10.0] * len(stake)})
     in_wei = [value * 1e18 if isinstance(value, float) else value for value in stake]
     table["counted_stake"] = pd.Series(in_wei, dtype=object)
-    return _normalize_metrics(table, price_ceiling=30.0)["norm_stake_to_fees"].to_numpy(float)
+    return _normalize_metrics(table)["norm_stake_to_fees"].to_numpy(float)
 
 
 @given(

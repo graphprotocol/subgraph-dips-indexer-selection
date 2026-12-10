@@ -25,6 +25,7 @@ from .score_columns import (
     NORM_LAT_LIN_REG_COEFFICIENT,
     NORM_STAKE_TO_FEES,
     SEL_BASE_PRICE,
+    SEL_ENTITY_PRICE,
     SEL_LATENCY_CI,
     STAKE_READ_AT,
     TOTAL_QUERY_FEES,
@@ -103,6 +104,8 @@ WEI_PER_GRT = 10**18
 # prices are quoted per 30 days, so a price counts for 28/30 of itself among the fees.
 QUERY_FEE_WINDOW_DAYS = 28
 PRICE_PERIOD_DAYS = 30
+# A per-entity price is quoted per billion entities.
+ENTITIES_PER_ENTITY_PRICE = 1_000_000_000
 
 # The score job's chain blend, chain_quality.PRIOR_QUERIES and FULL_WEIGHT_QUERIES, which the
 # service only reports; docs/scoring.md's constants table ties these copies to the job's.
@@ -168,13 +171,15 @@ class IndexerSelector:
         synced_indexers: Optional[set[IndexerId]] = None,
         stale_indexers: Optional[list[IndexerId]] = None,
         entity_price_ceiling: Optional[float] = None,
+        entity_count: Optional[int] = None,
+        agreement_cap: Optional[float] = None,
     ):
         """Run scoring for one deployment. optimistic_dips_fees, in GRT per 28 days, join the fees
-        of indexers that already hold agreements, lowering their stake-to-fees; price_ceiling and
-        entity_price_ceiling are the payer's ceilings the 2 prices are scored against, the first
-        also giving this agreement's fee; synced_indexers are preferred so queries serve right
-        after acceptance; stale_indexers fill only places nobody else can.
-        """
+        of indexers that already hold agreements; price_ceiling and entity_price_ceiling are the
+        payer's ceilings the 2 prices are scored against; entity_count and agreement_cap price
+        each challenger's fee for this agreement (see _own_agreement_fees); synced_indexers are
+        preferred so queries serve right after acceptance; stale_indexers fill only places nobody
+        else can."""
         self.data = pd.DataFrame(history)
         self.deployment_id = deployment_id
         self.existing_agreements = existing_agreements or {}
@@ -185,6 +190,8 @@ class IndexerSelector:
         self.optimistic_dips_fees = optimistic_dips_fees or {}
         self.price_ceiling = price_ceiling
         self.entity_price_ceiling = entity_price_ceiling
+        self.entity_count = entity_count
+        self.agreement_cap = agreement_cap
         self.synced_indexers = {s.lower() for s in synced_indexers} if synced_indexers else set()
         self.stale_indexers = list(stale_indexers or [])
         # Set once no other candidate is left, so the stale ones may fill the remaining places.
@@ -264,8 +271,6 @@ class IndexerSelector:
                 (held > 0).sum(),
                 len(self.data),
             )
-        if self.price_ceiling is None:
-            self._warn_about_no_ceiling()
 
         # Get the current group of indexers for the subgraph using '_get_current_group'
         self.current_group = self._get_current_group()
@@ -321,6 +326,8 @@ class IndexerSelector:
                 entity_price_ceiling=self.entity_price_ceiling,
                 dips_fees=self.optimistic_dips_fees,
                 members=self.initial_group,
+                entity_count=self.entity_count,
+                agreement_cap=self.agreement_cap,
             )
             logger.debug(
                 "deployment=%s normalized %d indexers",
@@ -359,24 +366,6 @@ class IndexerSelector:
         unpickable = self._unpickable_indexers(for_a_fill_in=self._filling_with_stale)
         excluded = (unpickable - set(self.current_group)) | blocked
         return ~self.data["indexer"].isin(excluded)
-
-    def _warn_about_no_ceiling(self) -> None:
-        """Warn, at most once in STAKE_WARNING_MINUTES, that the request carries no base price
-        ceiling, which a selection request usually does: this agreement's fee is then worked
-        out from the candidates' prices (see _ceiling_stand_in).
-        """
-        held_back = _STAKE_WARNINGS.allow("no_ceiling", _current_minute())
-        if held_back is None:
-            return
-        logger.warning(
-            "deployment=%s the selection request has no base price ceiling, so this agreement's "
-            "fee in its stake-to-fees scores is worked out from the middle base price among "
-            "the candidates instead of from what the payer will pay. Logged at most once every "
-            "%d minutes, with %d held back since the last",
-            self.deployment_id,
-            STAKE_WARNING_MINUTES,
-            held_back,
-        )
 
     @property
     def stake_to_fees_left_out(self) -> bool:
@@ -978,6 +967,8 @@ def _normalize_metrics(
     entity_price_ceiling: Optional[float] = None,
     dips_fees: Optional[Mapping[str, float]] = None,
     members: Collection[str] = (),
+    entity_count: Optional[int] = None,
+    agreement_cap: Optional[float] = None,
 ) -> pd.DataFrame:
     """Normalise each metric to [0, 1], where 1 is best. The 2 ceilings, when given, replace the
     observed max for the 2 prices; scale_rows, when given, are the rows that set each metric's
@@ -1000,7 +991,7 @@ def _normalize_metrics(
         ),
         (
             "norm_price_per_entity",
-            "price_per_entity",
+            SEL_ENTITY_PRICE,
             lambda prices, rows: _normalize_price_per_entity(prices, entity_price_ceiling, rows),
         ),
         # higher is better
@@ -1018,7 +1009,12 @@ def _normalize_metrics(
 
     # Worked out from stake and fees on every request, so a pushed copy is never kept.
     merged[NORM_STAKE_TO_FEES] = _score_stake_to_fees(
-        merged, price_ceiling, scale_rows, dips_fees, members
+        merged,
+        scale_rows,
+        dips_fees,
+        members,
+        entity_count=entity_count,
+        agreement_cap=agreement_cap,
     )
     for norm_col, source_col, normalize in metrics:
         if norm_col in precomputed and norm_col in merged.columns:
@@ -1171,10 +1167,11 @@ def _score_latency_ms(latency_ms: pd.Series) -> pd.Series:
 
 def _score_stake_to_fees(
     merged: pd.DataFrame,
-    price_ceiling: Optional[float] = None,
     scale_rows: Optional[pd.Series] = None,
     dips_fees: Optional[Mapping[str, float]] = None,
     members: Collection[str] = (),
+    entity_count: Optional[int] = None,
+    agreement_cap: Optional[float] = None,
 ) -> pd.Series:
     """Each row's stake-to-fees score: its stake over its fees for 28 days (see _fees_counted),
     placed on a log scale from the contract minimum to the best ratio (see _score_ratios). An
@@ -1190,12 +1187,12 @@ def _score_stake_to_fees(
             _warn_about_leaving_stake_to_fees_out("no_stake", _NO_STAKE_READING)
         return left_out
     minimum = _minimum_to_score_from(merged)
-    agreement_fee = _agreement_fee(merged, price_ceiling, sets_scale)
-    fees = _fees_counted(merged, agreement_fee, dips_fees or {}, members, stake.notna())
+    own_fees = _own_agreement_fees(merged, entity_count, agreement_cap)
+    fees = _fees_counted(merged, own_fees, dips_fees or {}, members, stake.notna())
     ratios = _stake_to_fees_ratios(stake, fees)
     best = float(ratios[sets_scale].max())
     if not best > minimum:
-        why = _no_ratio_above_minimum(best, agreement_fee, minimum)
+        why = _no_ratio_above_minimum(best, minimum)
         _warn_about_leaving_stake_to_fees_out("best_ratio", why)
         return left_out
     _warn_about_missing_stake(merged, stake.isna())
@@ -1272,11 +1269,11 @@ _NO_STAKE_READING = (
 )
 
 
-def _no_ratio_above_minimum(best: float, agreement_fee: float, minimum: float) -> str:
+def _no_ratio_above_minimum(best: float, minimum: float) -> str:
     return (
         f"the best stake-to-fees ratio among the indexers that set the scale is {best:.4g}, "
         f"not above the contract minimum stake-to-fees ratio of {minimum:.4g}, so it can tell "
-        f"no candidate apart. This agreement's fee was counted as {agreement_fee:.4g} GRT."
+        "no candidate apart."
     )
 
 
@@ -1321,52 +1318,44 @@ def _warn_about_missing_stake(merged: pd.DataFrame, missing: pd.Series) -> None:
         )
 
 
-def _agreement_fee(
-    merged: pd.DataFrame, price_ceiling: Optional[float], sets_scale: pd.Series
-) -> float:
-    """This agreement's fee: what the agreement being filled pays over the 28 days fees are
-    counted for, at the payer's base price ceiling, which is quoted per 30 days. It is the same
-    for every candidate, so with a ceiling no candidate's own price moves its score. A request
-    without one takes a stand-in from the prices of the rows that set the scale.
+def _own_agreement_fees(
+    merged: pd.DataFrame, entity_count: Optional[int], agreement_cap: Optional[float]
+) -> pd.Series:
+    """Each row's fee for this agreement over the 28 days fees are counted for, at its own
+    prices, which are what dipper offers it: its base price plus its per-entity price times the
+    deployment's latest entity count, held to the agreement cap as the contract holds each
+    payment. With no entity count only the base price counts, and with no cap nothing holds it.
     """
-    ceiling = price_ceiling
-    if ceiling is None:
-        prices = pd.Series(dtype=float)
-        if SEL_BASE_PRICE in merged.columns:
-            prices = _as_numbers(merged.loc[sets_scale, SEL_BASE_PRICE])
-        prices = prices[np.isfinite(prices) & (prices >= 0)]
-        ceiling = _ceiling_stand_in(prices)
-        logger.debug(
-            "No base price ceiling to score stake-to-fees with, so this agreement's fee is "
-            "worked out from a stand-in of %s GRT per 30 days, from %d base price(s)",
-            ceiling,
-            len(prices),
-        )
-    return max(float(ceiling), 0.0) * QUERY_FEE_WINDOW_DAYS / PRICE_PERIOD_DAYS
+    per_30_days = _price_or_0(merged, SEL_BASE_PRICE)
+    if entity_count is not None:
+        per_entity = _price_or_0(merged, SEL_ENTITY_PRICE)
+        per_30_days = per_30_days + per_entity * (entity_count / ENTITIES_PER_ENTITY_PRICE)
+    if agreement_cap is not None:
+        per_30_days = per_30_days.clip(upper=agreement_cap)
+    return per_30_days * QUERY_FEE_WINDOW_DAYS / PRICE_PERIOD_DAYS
 
 
-def _ceiling_stand_in(base_prices: pd.Series) -> float:
-    """The price that stands in for the payer's base price ceiling when a request has none:
-    the middle base price among the rows that set the scale, the lower of the 2 middle ones
-    when their count is even, so that 1 extreme quote moves nobody's score. 0 with no price.
-    """
-    if base_prices.empty:
-        return 0.0
-    ranked = np.sort(base_prices.to_numpy(dtype=float))
-    return float(ranked[(len(ranked) - 1) // 2])
+def _price_or_0(merged: pd.DataFrame, column: str) -> pd.Series:
+    """Each row's price in column, 0 where it is missing or not a finite number of 0 or more,
+    as the price score reads a base price. Selection drops a row whose per-entity price is
+    unreadable before it scores."""
+    if column not in merged.columns:
+        return pd.Series(0.0, index=merged.index)
+    prices = _as_numbers(merged[column])
+    return prices.where(np.isfinite(prices) & (prices >= 0), 0.0)
 
 
 def _fees_counted(
     merged: pd.DataFrame,
-    agreement_fee: float,
+    own_fees: pd.Series,
     dips_fees: Mapping[str, float],
     members: Collection[str],
     has_stake: pd.Series,
 ) -> pd.Series:
     """Each row's fees for 28 days, the bottom of its stake-to-fees ratio: its query fees, the
-    DIPs fees dipper holds for it (dips_fees, 0 for an indexer it doesn't name) and this
-    agreement's fee. Dipper's figure for a member of the deployment's group already includes
-    this agreement, so a member's fees are its query fees plus the larger of the 2.
+    DIPs fees dipper holds for it (dips_fees, 0 for an indexer it doesn't name) and, outside
+    the deployment's group, its own fee for this agreement. Dipper's figure for a member
+    already holds this agreement at the price it is paid, so nothing is added for a member.
     """
     if "indexer" in merged.columns:
         indexers = merged["indexer"]
@@ -1374,8 +1363,7 @@ def _fees_counted(
         indexers = pd.Series(None, index=merged.index, dtype=object)
     held = indexers.map(dict(dips_fees)).astype(float).fillna(0.0)
     is_member = indexers.isin(list(members))
-    on_top = held.clip(lower=agreement_fee).where(is_member, held + agreement_fee)
-    return _query_fees(merged, has_stake) + on_top
+    return _query_fees(merged, has_stake) + held + own_fees.mask(is_member, 0.0)
 
 
 def _query_fees(merged: pd.DataFrame, has_stake: pd.Series) -> pd.Series:
