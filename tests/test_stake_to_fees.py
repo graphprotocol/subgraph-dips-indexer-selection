@@ -266,7 +266,7 @@ class TestStakeIsPushedInWei:
 
 
 class TestFeesCounted:
-    def test_a_lower_price_raises_a_challengers_score_and_no_one_elses(self):
+    def test_a_lower_price_raises_a_challengers_score(self):
         """A's fee for this agreement is its own price over 28 days: 280 when it asks 300, for
         fees of 1,000 and a ratio of 100, and nothing when it asks nothing, for fees of 720."""
 
@@ -382,7 +382,9 @@ class TestGroupMembers:
         neither its own price nor the entity count adds anything."""
         fees = {} if held is None else {"A": held}
 
-        member, _, _ = _scores(self.TABLE(), dips_fees=fees, members=["A"], entity_count=10**12)
+        table = self.TABLE().assign(price_per_entity=[300.0, 0.0, 0.0])
+
+        member, _, _ = _scores(table, dips_fees=fees, members=["A"], entity_count=10**12)
 
         assert member == pytest.approx(math.log(100_000 / (720 + (held or 0)) / 10) / math.log(100))
 
