@@ -27,6 +27,9 @@ COUNTED_STAKE = "counted_stake"
 # service reads it only from scores without COUNTED_STAKE: an earlier job's, where it is own stake
 # less locked tokens with no delegation.
 LAST_KNOWN_SLASHABLE_STAKE = "last_known_slashable_stake"
+# SubgraphService's stake-to-fees ratio, which the job reads with the stake: the least stake the
+# contract lets back each unit of fees, where the stake-to-fees factor's log scale starts.
+CONTRACT_MINIMUM_RATIO = "contract_minimum_stake_to_fees_ratio"
 # The indexer's query fees over the job's 28-day window in GRT, and when the job read its stake
 # from the network subgraph, which is empty for a stake it never read.
 TOTAL_QUERY_FEES = "total_query_fees"

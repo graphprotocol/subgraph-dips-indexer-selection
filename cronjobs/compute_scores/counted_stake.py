@@ -15,7 +15,7 @@ block _meta gave, and a reply that lacks something is retried.
 """
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 from escaping import for_log
 from subgraph import (
@@ -72,19 +72,27 @@ query($first: Int!, $lastId: String!, $block: Int!, $dataService: String!) {
 MOST_NAMED = 10
 
 
+class StakeRead(NamedTuple):
+    """Each indexer's counted stake in wei, and SubgraphService's stake-to-fees ratio: the least
+    stake the contract lets back each unit of fees, which iisa scores stake-to-fees from."""
+
+    stakes: dict[str, int]
+    stake_to_fees_ratio: int
+
+
 @retry_subgraph_read
-def read_counted_stake(url: str) -> dict[str, int]:
+def read_counted_stake(url: str) -> StakeRead:
     """Each indexer the network subgraph lists, with its counted stake in wei: 0 for one with
     no provision to SubgraphService, which cannot collect fees through it. All of it is read
-    at 1 block. Raises when the subgraph can't be read at that block, lists no indexer or no
-    provision to SubgraphService, or doesn't give exactly 1 SubgraphService with a delegation
-    ratio: each is a failed read to a caller.
+    at 1 block, with SubgraphService's stake-to-fees ratio. Raises when the subgraph can't be
+    read at that block, lists no indexer or no provision to SubgraphService, or doesn't give
+    exactly 1 SubgraphService with a delegation ratio: each is a failed read to a caller.
     """
     at_block = {"block": read_block_number(url)}
     data_services = paginate_subgraph_query(
         url, DATA_SERVICES_QUERY, entity="dataServices", variables=at_block
     )
-    service, ratio = subgraph_service(data_services)
+    service, ratio, stake_to_fees_ratio = subgraph_service(data_services)
     indexers = paginate_subgraph_query(
         url, INDEXER_IDS_QUERY, entity="indexers", variables=at_block
     )
@@ -104,21 +112,23 @@ def read_counted_stake(url: str) -> dict[str, int]:
         counted[_indexer_of(provision)] = counted_stake(provision, ratio)
     logger.info(
         "Read stake for %d indexers at block %d, %d with a provision to SubgraphService at %s, "
-        "where delegation counts up to %d times own stake",
+        "where delegation counts up to %d times own stake and stake must be at least %d times fees",
         len(counted),
         at_block["block"],
         len(to_service),
         for_log(service),
         ratio,
+        stake_to_fees_ratio,
     )
-    return counted
+    return StakeRead(counted, stake_to_fees_ratio)
 
 
-def subgraph_service(data_services: list[dict]) -> tuple[str, int]:
-    """SubgraphService's address and delegation ratio, from the data services the subgraph
-    lists. Raises, saying which, when there is not exactly 1 data service with a stake-to-fees
-    ratio above 0, or when its delegation ratio is missing: a guessed ratio would give every
-    indexer a stake nobody measured. A ratio of 0 is real, and means no delegation counts.
+def subgraph_service(data_services: list[dict]) -> tuple[str, int, int]:
+    """SubgraphService's address, delegation ratio and stake-to-fees ratio, from the data
+    services the subgraph lists. Raises, saying which, when there is not exactly 1 data service
+    with a stake-to-fees ratio above 0, or when its delegation ratio is missing: a guessed ratio
+    would give every indexer a stake nobody measured. A delegation ratio of 0 is real, and
+    means no delegation counts.
     """
     found = [service for service in data_services if _amount(service, "stakeToFeesRatio") > 0]
     if len(found) != 1:
@@ -139,7 +149,7 @@ def subgraph_service(data_services: list[dict]) -> tuple[str, int]:
             f"the network subgraph gives SubgraphService, at {for_log(address)}, a delegation "
             f"ratio of {for_log(ratio)}, where a whole number of 0 or more was expected"
         )
-    return address, ratio
+    return address, ratio, _amount(service, "stakeToFeesRatio")
 
 
 def counted_stake(provision: dict, delegation_ratio: int) -> int:

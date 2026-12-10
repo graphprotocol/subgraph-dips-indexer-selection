@@ -43,6 +43,7 @@ from sklearn.metrics import mean_squared_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from stake_reads import (
+    CONTRACT_MINIMUM_RATIO,
     COUNTED_STAKE,
     STAKE_READ_AT,
     leave_out_unread,
@@ -1126,6 +1127,7 @@ def transform_to_scores_schema(merged: pd.DataFrame) -> pd.DataFrame:
     scores["stake_to_fees"] = merged.get("stake_to_fees")
     scores["total_query_fees"] = merged.get("total_query_fees", 0.0)
     scores[COUNTED_STAKE] = merged.get(COUNTED_STAKE, 0.0)
+    scores[CONTRACT_MINIMUM_RATIO] = merged.get(CONTRACT_MINIMUM_RATIO)
     scores[STAKE_READ_AT] = merged.get(STAKE_READ_AT)
 
     # Organization/location
@@ -1996,6 +1998,7 @@ def compute_degraded_scores(indexer_urls: Dict[str, str]) -> pd.DataFrame:
     scores["dst_lon"] = None
     scores["total_query_fees"] = 0.0
     scores[COUNTED_STAKE] = 0.0
+    scores[CONTRACT_MINIMUM_RATIO] = None
     # Never read from the network, so a later run can never take these zeros for stake.
     scores[STAKE_READ_AT] = None
     # Nor measured from the replay, so these equal scores can never pass for a measurement.

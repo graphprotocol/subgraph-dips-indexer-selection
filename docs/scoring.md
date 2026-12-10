@@ -114,7 +114,7 @@ $$
 K = \frac{\log(\text{ratio} / m)}{\log(\text{best ratio} / m)}
 $$
 
-held between 0 and 1. The contract minimum stake-to-fees ratio is 10. It is fixed in the service for now, and the score job is to supply the value the contract holds. A ratio at or below it scores 0, the best ratio scores 1, and each multiple of 10 in between is worth the same step. With a best ratio of 10,000:
+held between 0 and 1. The contract minimum stake-to-fees ratio is SubgraphService's own, which the score job reads with the stake and sends with the scores as `contract_minimum_stake_to_fees_ratio`. It is 10 today. Scores without it, such as those a job older than the field pushed, are scored from 10, and the service logs a warning at most once every 10 minutes. A ratio at or below it scores 0, the best ratio scores 1, and each multiple of 10 in between is worth the same step. With a best ratio of 10,000:
 
 | Stake-to-fees ratio | Score |
 | --- | --- |
@@ -187,7 +187,7 @@ Both have $S = 0.98^{6} = 0.886$ and $L = 0.872$, so $Q = 0.2 \times 0.886 + 0.8
 | Weight of latency in quality | `iisa.indexer_selection.QUALITY_LATENCY_WEIGHT` | 0.8 |
 | Weight of the price per 30 days in value | `iisa.indexer_selection.VALUE_BASE_PRICE_WEIGHT` | 0.8 |
 | Weight of the price per billion entities in value | `iisa.indexer_selection.VALUE_ENTITY_PRICE_WEIGHT` | 0.2 |
-| Contract minimum stake-to-fees ratio | `iisa.indexer_selection.CONTRACT_MINIMUM_STAKE_TO_FEES_RATIO` | 10 |
+| Contract minimum stake-to-fees ratio for scores that carry none | `iisa.indexer_selection.FALLBACK_CONTRACT_MINIMUM_RATIO` | 10 |
 | Days of query fees in the stake-to-fees ratio | `iisa.indexer_selection.QUERY_FEE_WINDOW_DAYS` | 28 |
 | Days a price ceiling is quoted for | `iisa.indexer_selection.PRICE_PERIOD_DAYS` | 30 |
 | Fraction of B under which a member can be replaced | `iisa.indexer_selection.MIN_INDEXER_SCORE` | 0.15 |

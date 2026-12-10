@@ -18,6 +18,7 @@ import pytest
 
 from iisa.freshness import freshness_score
 from iisa.indexer_selection import (
+    FALLBACK_CONTRACT_MINIMUM_RATIO,
     QUALITY_WEIGHTS,
     SCORE_FACTORS,
     VALUE_WEIGHTS,
@@ -127,7 +128,8 @@ def test_the_total_equation_multiplies_the_codes_factors():
 def _stake_to_fees_scores(ratios: list[float]) -> pd.Series:
     """Each ratio's score when all of them set the scale, so the highest is the best ratio."""
     values = pd.Series(ratios)
-    return _score_ratios(values, pd.Series(True, index=values.index))
+    every = pd.Series(True, index=values.index)
+    return _score_ratios(values, every, FALLBACK_CONTRACT_MINIMUM_RATIO)
 
 
 def test_the_stake_to_fees_table_matches_the_scale():

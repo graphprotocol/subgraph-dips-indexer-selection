@@ -41,6 +41,7 @@ from counted_stake import read_counted_stake
 from gateway_queries_pb2 import ClientQueryProtobuf  # type: ignore[attr-defined]
 from iisa_client import IISAPushError, get_push_token, get_scores, post_scores
 from stake_reads import (
+    CONTRACT_MINIMUM_RATIO,
     COUNTED_STAKE,
     LAST_KNOWN_SLASHABLE_STAKE,
     STAKE_COLUMNS,
@@ -653,7 +654,7 @@ class RedpandaProvider:
         """
         logger.info("Fetching stake data from %s", redact_url(self.graph_network_url))
         try:
-            counted = read_counted_stake(self.graph_network_url)
+            read = read_counted_stake(self.graph_network_url)
         except Exception:
             logger.exception(
                 "Failed to fetch stake data from the network subgraph at %s; scoring carries on "
@@ -664,8 +665,9 @@ class RedpandaProvider:
         read_at = utc_now()
 
         # Wei amounts are too large for pandas' whole numbers, so they go in as floats.
-        stake_in_wei = [float(wei) for wei in counted.values()]
-        df = pd.DataFrame({"indexer": list(counted), COUNTED_STAKE: stake_in_wei})
+        stake_in_wei = [float(wei) for wei in read.stakes.values()]
+        df = pd.DataFrame({"indexer": list(read.stakes), COUNTED_STAKE: stake_in_wei})
+        df[CONTRACT_MINIMUM_RATIO] = float(read.stake_to_fees_ratio)
 
         # Map fee totals from the Redpanda replay onto subgraph indexers.
         df["total_query_fees"] = df["indexer"].map(self._fees_per_indexer).fillna(0.0)

@@ -154,7 +154,7 @@ class TestCallersHideKey:
             stake = counted_stake.read_counted_stake(KEYED_URL)
 
         assert post.call_count == 5
-        assert stake == {"0xa": 1}
+        assert stake == counted_stake.StakeRead({"0xa": 1}, 10)
 
     def test_stake_fetch_logs_hide_key(self, caplog, no_retry_wait):
         caplog.set_level(logging.INFO)

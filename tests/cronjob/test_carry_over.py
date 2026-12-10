@@ -39,7 +39,12 @@ from test_run_without_stake import (  # noqa: E402
 A, B, C = INDEXERS
 MEASURED_AT = "quality_measured_at"
 READ_AT = "stake_read_at"
-STAKE_COLUMNS = ["stake_to_fees", "total_query_fees", "counted_stake"]
+STAKE_COLUMNS = [
+    "stake_to_fees",
+    "total_query_fees",
+    "counted_stake",
+    "contract_minimum_stake_to_fees_ratio",
+]
 QUALITY_COLUMNS = [
     "lat_lin_reg_coefficient",
     "lat_coefficient_std_error",
