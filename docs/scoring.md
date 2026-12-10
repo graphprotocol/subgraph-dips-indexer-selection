@@ -136,7 +136,7 @@ The service takes the query fees to cover 28 days, the score job's default windo
 
 Missing data is never given a neutral value: an indexer with no uptime, no success rate, no latency or no stake reading scores 0 on it. A stake of exactly 0 is a reading, and scores 0 as any stake too small does.
 
-A factor is left out, which counts as 1, only when it cannot tell the candidates apart at all. Freshness is left out on a chain whose checks can't be trusted, as above. Stake-to-fees is left out in 2 cases: when no indexer that sets the scale has a stake reading, as after a score job run that could not read stake and had none recent enough to reuse, and when none of them has a stake-to-fees ratio above the contract minimum, as when the payer's ceiling is very large beside their stake. In both, a 0 for every candidate would make every total 0 and leave selection nothing to rank by. Selection then ranks on the other 4 factors, and the service says so: it logs a warning at most once every 10 minutes that gives the reason, with the best ratio in the second case, each selection's record sets `stake_to_fees_left_out`, and the score endpoints leave `stake_to_fees` out of each chain's components. In the first case `GET /health` also reports `stake_loaded` as false. A score job run that measured nothing sends a stake of 0 with no time it was read at, and the service counts that as no reading.
+A factor is left out, which counts as 1, only when it cannot tell the candidates apart at all. Freshness is left out on a chain whose checks can't be trusted, as above. Stake-to-fees is left out in 2 cases: when no indexer that sets the scale has a stake reading, as after a score job run that could not read stake and had none recent enough to reuse, and when none of them has a stake-to-fees ratio above the contract minimum, as when their fees are very large beside their stake. In both, a 0 for every candidate would make every total 0 and leave selection nothing to rank by. Selection then ranks on the other 4 factors, and the service says so: it logs a warning at most once every 10 minutes that gives the reason, with the best ratio in the second case, each selection's record sets `stake_to_fees_left_out`, and the score endpoints leave `stake_to_fees` out of each chain's components. In the first case `GET /health` also reports `stake_loaded` as false. A score job run that measured nothing sends a stake of 0 with no time it was read at, and the service counts that as no reading.
 
 ## Selection's cut-offs
 
@@ -191,7 +191,7 @@ Both have $S = 0.98^{6} = 0.886$ and $L = 0.872$, so $Q = 0.2 \times 0.886 + 0.8
 | Weight of the price per billion entities in value | `iisa.indexer_selection.VALUE_ENTITY_PRICE_WEIGHT` | 0.2 |
 | Contract minimum stake-to-fees ratio for scores that carry none | `iisa.indexer_selection.FALLBACK_CONTRACT_MINIMUM_RATIO` | 10 |
 | Days of query fees in the stake-to-fees ratio | `iisa.indexer_selection.QUERY_FEE_WINDOW_DAYS` | 28 |
-| Days a price ceiling is quoted for | `iisa.indexer_selection.PRICE_PERIOD_DAYS` | 30 |
+| Days a price is quoted for | `iisa.indexer_selection.PRICE_PERIOD_DAYS` | 30 |
 | Fraction of B under which a member can be replaced | `iisa.indexer_selection.MIN_INDEXER_SCORE` | 0.15 |
 | Fraction of B a replacement must beat a member by | `iisa.indexer_selection.REPLACEMENT_MARGIN` | 0.50 |
 | Fraction of B a synced candidate needs to keep its head start | `iisa.indexer_selection.MIN_SYNCED_THRESHOLD` | 0.60 |
