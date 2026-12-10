@@ -100,13 +100,15 @@ This is the contract's count of what stands behind an indexer's fees, not a meas
 
 The score job pushes stake in wei, of which 10^18 make 1 GRT, and the service reads it in GRT, as every fee in the ratio is in GRT. It goes out as `counted_stake`, and for now also as `last_known_slashable_stake`, the name the job used before, since the job and the service are updated at different times. The service reads that name only from scores without `counted_stake`, such as those an earlier job pushed. An earlier job's figure is the indexer's own stake less locked tokens, with no delegation, so the ratio leaves delegation out until the job is updated. The 28-day query fees are what the indexer earned for queries over the score job's window. They come from our own gateways' query log, so fees paid by a gateway that does not write to it are not counted. DIPs fees held are what the indexer already earns from its other agreements, in GRT per 28 days, which dipper sends with the request as `optimistic_dips_fees`; an indexer the request does not name holds 0.
 
-This agreement's fee is what the agreement being placed would pay over 28 days at the most the payer will pay, the request's base price ceiling:
+This agreement's fee is what the agreement being placed would pay a candidate over 28 days at its own prices, which are the prices dipper offers it:
 
 $$
-\text{this agreement's fee} = \text{max\_grt\_per\_30\_days} \times \frac{28}{30}
+\text{this agreement's fee} = \min\left(\text{base price} + \text{entity price} \times \frac{\text{latest\_entity\_count}}{10^9},\ \text{max\_agreement\_grt\_per\_30\_days}\right) \times \frac{28}{30}
 $$
 
-It is the same for every candidate, so when the request sets a ceiling a candidate's own asking price never enters the factor, and asking for less cannot raise an indexer's score here. An indexer already in this deployment's group may hold this agreement among its DIPs fees, so a member's fees are its query fees plus the larger of its DIPs fees held and this agreement's fee, which keeps the agreement from being counted twice. For everyone else this agreement's fee is added on top.
+The base price is the candidate's own price per 30 days on the request's chain, and the entity price its own price per billion entities per 30 days. `latest_entity_count` is the entity count in the newest claim any indexer was paid on for this deployment, which dipper sends with the request. Without it, as on a deployment nobody has been paid on yet, only the base price counts, so a candidate asking little base price and much per entity looks cheaper there until the first payment. `max_agreement_grt_per_30_days` is the cap dipper writes into every agreement, which the contract holds each payment to; without it nothing holds the fee. A candidate that asks less counts less here, since it would really be paid less and needs less stake behind those fees.
+
+Dipper's figure for an indexer already in this deployment's group holds this agreement at the price it is really paid, so a member's fees are its query fees plus its DIPs fees held, with nothing added. For everyone else this agreement's fee is added on top.
 
 The ratio is scored on a log scale that runs from the contract minimum stake-to-fees ratio, $m$, up to the best ratio among the indexers the request can keep or pick:
 
@@ -126,7 +128,7 @@ held between 0 and 1. The contract minimum stake-to-fees ratio is SubgraphServic
 
 An indexer the request cannot keep or pick, such as a blocked one, does not set the best ratio, and scores 1 if its own is higher. An indexer whose fees come to 0 has a ratio without limit and scores 1, and the best ratio for the others is then the highest ratio that has a limit. When even the best ratio among the indexers that set the scale is at or below the contract minimum stake-to-fees ratio, the factor is left out, as set out under [When a part is missing](#when-a-part-is-missing). A ratio without limit counts as above the minimum, so the factor then stays in.
 
-A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request to take one from. The middle base price among the indexers that set the scale then stands in for the ceiling when this agreement's fee is worked out: the median, or the lower of the 2 middle prices when their count is even. A single extreme quote therefore moves nobody's score, though the price that stands in is then 1 candidate's own.
+A request need not set a base price ceiling, and `GET /scores/weighted` and `POST /get-score` have no request at all. Neither changes this agreement's fee, which comes from each candidate's own prices. With no request there is no entity count, cap or group either, so on those endpoints every indexer counts its own base price.
 
 The service takes the query fees to cover 28 days, the score job's default window. A job run over a different window, through its `NUM_DAYS` setting, would put query fees for that window beside the other 2 fees for 28 days.
 
