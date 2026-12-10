@@ -1188,12 +1188,16 @@ def _score_stake_to_fees(
         return left_out
     minimum = _minimum_to_score_from(merged)
     own_fees = _own_agreement_fees(merged, entity_count, agreement_cap)
-    fees = _fees_counted(merged, own_fees, dips_fees or {}, members, stake.notna())
+    held, is_member = _held_and_members(merged, dips_fees or {}, members)
+    fees = _fees_counted(merged, own_fees, held, is_member, stake.notna())
     ratios = _stake_to_fees_ratios(stake, fees)
     # The best ratio counts this agreement at the dearest fee among the rows that set the
     # scale, so a row asking less still scores higher but cannot push the others down.
     dearest = float(own_fees[sets_scale].max())
-    at_dearest = _stake_to_fees_ratios(stake, fees + (dearest - own_fees).clip(lower=0))
+    this_agreement = _this_agreements_part(own_fees, held, is_member)
+    at_dearest = _stake_to_fees_ratios(
+        stake, fees - this_agreement + this_agreement.clip(lower=dearest)
+    )
     best = float(ratios[sets_scale].max())
     if not best > minimum:
         why = _no_ratio_above_minimum(best, minimum)
@@ -1349,25 +1353,39 @@ def _price_or_0(merged: pd.DataFrame, column: str) -> pd.Series:
     return prices.where(np.isfinite(prices) & (prices >= 0), 0.0)
 
 
-def _fees_counted(
-    merged: pd.DataFrame,
-    own_fees: pd.Series,
-    dips_fees: Mapping[str, float],
-    members: Collection[str],
-    has_stake: pd.Series,
-) -> pd.Series:
-    """Each row's fees for 28 days, the bottom of its stake-to-fees ratio: its query fees, the
-    DIPs fees dipper holds for it (dips_fees, 0 for an indexer it doesn't name) and, outside
-    the deployment's group, its own fee for this agreement. Dipper's figure for a member
-    already holds this agreement at the price it is paid, so nothing is added for a member.
-    """
+def _held_and_members(
+    merged: pd.DataFrame, dips_fees: Mapping[str, float], members: Collection[str]
+) -> tuple[pd.Series, pd.Series]:
+    """Each row's DIPs fees dipper holds for it (dips_fees, 0 for an indexer it doesn't name),
+    and whether it is in the deployment's group."""
     if "indexer" in merged.columns:
         indexers = merged["indexer"]
     else:
         indexers = pd.Series(None, index=merged.index, dtype=object)
     held = indexers.map(dict(dips_fees)).astype(float).fillna(0.0)
-    is_member = indexers.isin(list(members))
+    return held, indexers.isin(list(members))
+
+
+def _fees_counted(
+    merged: pd.DataFrame,
+    own_fees: pd.Series,
+    held: pd.Series,
+    is_member: pd.Series,
+    has_stake: pd.Series,
+) -> pd.Series:
+    """Each row's fees for 28 days, the bottom of its stake-to-fees ratio: its query fees, the
+    DIPs fees dipper holds for it and, outside the deployment's group, its own fee for this
+    agreement. Dipper's figure for a member already holds this agreement at the price it is
+    paid, so nothing is added for a member.
+    """
     return _query_fees(merged, has_stake) + held + own_fees.mask(is_member, 0.0)
+
+
+def _this_agreements_part(own_fees: pd.Series, held: pd.Series, is_member: pd.Series) -> pd.Series:
+    """The part of each row's fees taken to be this agreement: its own fee outside the group.
+    Inside it, dipper's figure holds the agreement at the price it is paid, which can differ
+    from what it asks today, so no more of that figure than its own fee."""
+    return own_fees.where(~is_member, held.clip(upper=own_fees))
 
 
 def _query_fees(merged: pd.DataFrame, has_stake: pd.Series) -> pd.Series:

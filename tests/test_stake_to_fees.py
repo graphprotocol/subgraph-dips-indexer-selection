@@ -459,6 +459,13 @@ class TestTheBestRatioCountsTheDearestFee:
 
         assert scores == pytest.approx([0.5, math.log(40) / math.log(100), 1.0, 1.0])
 
+    def test_a_member_that_raised_its_price_moves_no_one_else(self):
+        """D is paid 0.93 for this agreement but now asks 300. Only what dipper's figure holds
+        is taken out for the dearest fee, so D still counts 280 there, for a ratio of 357."""
+        scores = _scores(self._table(PRICE), dips_fees={"D": 28 / 30}, members=["D"])
+
+        assert scores == pytest.approx([0.5, math.log(40) / math.log(100), 1.0, 1.0])
+
     def test_own_prices_set_it_when_no_ratio_at_the_dearest_fee_beats_the_minimum(self):
         """At 280 every ratio is at or below 10, but A's own is 2,143, so A scores 1 and the
         factor stays in."""
