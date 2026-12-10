@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.19.0](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.1...v2.19.0) (2026-12-10)
+
+
+### Added
+
+* **scoring:** make stake-to-fees its own factor of the total ([#514](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/514)) ([da5ee26](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/da5ee2648202fd06b0a74bab98c1e14a0ecf8c37))
+
+
+### Changed
+
+* **deps:** bump airportsdata from 20261103 to 20261126 in /cronjobs/compute_scores ([#511](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/511)) ([fe1e2d3](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/fe1e2d3ba743704fe0285db4c4042026f73b2fd7))
+* **deps:** bump pandas from 3.1.1 to 3.1.2 in /cronjobs/compute_scores in the cronjob-python group ([#510](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/510)) ([a5db516](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/a5db51620855802d514f0de6f4de04114be99a03))
+* **deps:** bump the docker-images group across 2 directories with 1 update ([#509](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/509)) ([8be0ba2](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/8be0ba268996221abc76acd4e59fe19fdd3b955d))
+* **deps:** bump the service-python group with 6 updates ([#512](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/512)) ([1ca04e2](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/1ca04e2c5a39b9d93eb538db863923e961d0dac5))
+* **k8s:** update cronjob image to sha-da5ee26 ([#523](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/523)) ([4bea1ed](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/4bea1edc5151acd22c96f241c5e78a49720ba65a))
+
+
+### Documentation
+
+* add REVIEW.md for agents ([#507](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/507)) ([80faf42](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/80faf42911a259b3cdd23c656c5e92ba8a884cbe))
+
 ## [2.18.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.0...v2.18.1) (2026-12-02)
 
 
