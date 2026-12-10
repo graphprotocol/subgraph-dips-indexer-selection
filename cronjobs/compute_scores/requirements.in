@@ -1,5 +1,5 @@
 # Data processing
-pandas>=3.1.1,<4.0
+pandas>=3.1.2,<4.0
 numpy>=2.5.5,<3.0
 pyarrow>=26.0.1,<27.0
 
@@ -14,7 +14,7 @@ geoip2>=5.4.0,<6.0
 tenacity>=9.2.1,<10.0
 
 # Airport data (for IATA geolocation)
-airportsdata>=20261103
+airportsdata>=20261126
 
 # Redpanda / Kafka consumer
 confluent-kafka>=2.16.2,<3.0
