@@ -173,9 +173,9 @@ aiosignal==1.4.0 \
     --hash=sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e \
     --hash=sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7
     # via aiohttp
-airportsdata==20261126 \
-    --hash=sha256:bffb15311f0b0de3612d991fd4ed1153c6216bced46970428b89caf00a44c3e8 \
-    --hash=sha256:e2ff963f4612a1bd56eb4dc059da35f2e9cfd6678a0812e4e611c12b8226abe0
+airportsdata==20261207 \
+    --hash=sha256:8cae9fd49850c14f905928b4ecfa66cf56e846ecedc4060ff7ca9edab8a530a9 \
+    --hash=sha256:90863fb60d125909514e80f5de9cf4a272cc37d0355482ff5cf2a3937761a328
     # via -r requirements.in
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309 \
