@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.19.1](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.19.0...v2.19.1) (2026-12-14)
+
+
+### Changed
+
+* **deps:** bump airportsdata from 20261126 to 20261207 in /cronjobs/compute_scores ([#525](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/525)) ([7caf644](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/7caf644a1ed32ff2be5243886f6b574f875ab610))
+* **deps:** bump the cronjob-python group in /cronjobs/compute_scores with 2 updates ([#524](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/524)) ([199aa99](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/199aa99558351f65d940e63f0d7763a5a20a62a4))
+* **deps:** bump the service-python group with 7 updates ([#526](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/526)) ([67a8d01](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/67a8d01801e978d5f176cf4b17196c2e19953ad6))
+* **k8s:** update cronjob image to sha-199aa99 ([#530](https://github.com/graphprotocol/subgraph-dips-indexer-selection/issues/530)) ([83d80ca](https://github.com/graphprotocol/subgraph-dips-indexer-selection/commit/83d80ca048bddd1ede96364de4792b713ef5dbd5))
+
 ## [2.19.0](https://github.com/graphprotocol/subgraph-dips-indexer-selection/compare/v2.18.1...v2.19.0) (2026-12-10)
 
 
